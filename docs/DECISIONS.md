@@ -217,3 +217,38 @@ This log records every strategic choice, empirical observation, and pivot for **
   3. **Dialect results are speaker effects.** Each test dialect comes from 1–5 speakers. `Giddugala/Shawaa-Tuulama` is the hardest dev dialect (`41.97%`) but the easiest on test (`16.18%`, one speaker, `213` clips). No dialect conclusion is drawn.
   4. Vowel-length-only slips remain `~30%` of 1-to-1 substitutions (`447` of `1,486`).
 - **Decision:** Report **`23.29%` WER / `5.13%` CER** as the final `Sagalee test` result for Whisper-small + LoRA. `Sagalee test` is now spent for this architecture; future comparisons (full fine-tuning, MMS-1B) select on `Sagalee dev` and are scored on test once at the end.
+
+---
+
+## Decision 17: MMS-1B Zero-Shot Architecture Comparison (`18_mms_zero_shot_eval`) — `42.74%` Dev WER
+- **Setup:** `facebook/mms-1b-all` with its native Oromo CTC adapter (`orm`, greedy CTC, no LM), evaluated zero-shot (no Sagalee training) on the full `Sagalee dev` split (`n=2,387`, `116.3 s` on T4), using the same Qubee normalizer and seen/unseen buckets. Results: [mms_zero_shot_dev.json](../artifacts/metrics/mms/mms_zero_shot_dev.json), predictions: [mms_zero_shot_dev_predictions.csv](../artifacts/metrics/mms/mms_zero_shot_dev_predictions.csv).
+
+| `Sagalee dev` (`n=2,387`) | WER | CER | Seen (`1,872`) | Unseen (`503`) |
+| :--- | :--- | :--- | :--- | :--- |
+| Whisper-small zero-shot (`language="so"`) | `124%` | — | — | — |
+| **MMS-1B (`orm`), zero-shot** | **`42.74%`** | **`9.19%`** | `41.37%` | `46.00%` |
+| Whisper-small + LoRA continued, beam 4 | `26.54%` | `5.75%` | `25.01%` | `30.73%` |
+
+- **Findings:**
+  1. Native Oromo CTC (`orm`) beats zero-shot Whisper by `~81` WER points (`42.74%` vs. `124%`) with zero Sagalee training, but trails our fine-tuned Whisper-small + LoRA (`26.54%`) by `16.20` points.
+  2. Vowel-length-only substitutions remain high even with a native letter-level Oromo adapter (`976` of `3,706` 1-to-1 substitutions, `26.3%`), alongside `150` gemination-only slips, `15` *hudhaa*-only slips, and `52` `hin-` negation deletions.
+- **Decision:** Keep Whisper-small + LoRA as the ASR model (`26.54%` dev / `23.29%` test). MMS-1B adapter fine-tuning remains an optional comparison if compute permits, but zero-shot MMS-1B does not eliminate vowel-length errors on its own.
+
+---
+
+## Decision 18: Title-Free mBART-50 LoRA (`19_mbart_title_free`) — Lead-Copying Cut `55.5% -> 20.0%`
+- **Setup:** Trained `facebook/mbart-large-50-many-to-many-mmt` with LoRA (`r=16`, `alpha=32`, attention projections) strictly on **title-free** `XL-Sum` Oromo (`text -> summary`, `n=6,062` train after filtering 1 row, `757` val), using a deterministic 50% clean Qubee + 50% ASR-style (lowercased, unpunctuated) input mix (`6,148 s` on T4; best checkpoint at step `760`, val ROUGE-L `9.62`). Evaluated on the full `XL-Sum` test split (`n=757`) with the shipped `src/` pipeline and guarded decoding. Adapter: [mbart_title_free_om](../artifacts/models/mbart_title_free_om/), results: [mbart_title_free_eval_results.json](../artifacts/metrics/mbart/mbart_title_free_eval_results.json), audit sheet: [mbart_title_free_audit_sheet.csv](../artifacts/metrics/mbart/mbart_title_free_audit_sheet.csv).
+
+| `XL-Sum` test (`n=757`) | ROUGE-1 / 2 / L (`08` -> `19`) | chrF++ (`08` -> `19`) | Copies opening (`08` -> `19`) | Unsupported entity (`08` -> `19`) |
+| :--- | :--- | :--- | :--- | :--- |
+| B. Article only, 512 tok | `11.32 / 2.97 / 9.74` -> **`11.75 / 3.07 / 10.18`** | `21.83` -> `21.49` | `55.5%` -> **`19.95%`** | `1.5%` -> `4.23%` |
+| C. Article only, 1,024 tok | `11.35 / 2.91 / 9.77` -> `11.40 / 3.01 / 9.94` | `21.45` -> `21.43` | `52.1%` -> `15.59%` | `1.6%` -> `6.08%` |
+| D. ASR-style, 512 tok | `10.87 / 2.67 / 9.37` -> **`11.05 / 2.62 / 9.54`** | `20.71` -> `20.87` | `45.6%` -> **`15.32%`** | `2.6%` -> `10.17%` |
+| E. ASR-style -> bullets | `10.80 / 2.44 / 8.60` -> **`11.02 / 2.32 / 8.80`** | `25.77` -> **`25.96`** | `47.8%` -> **`17.25%`** | `6.1%` -> `21.14%` |
+| A. Title + article, 512 tok | `19.46 / 7.39 / 17.69` -> `14.73 / 4.89 / 13.20` | `24.43` -> `23.23` | `12.6%` -> `14.40%` | `0.5%` -> `3.83%` |
+
+- **Findings:**
+  1. **Removing the title from training broke the opening-copy shortcut:** opening-sentence copying dropped from `55.5%` to `19.95%` (clean) and from `45.6%` to `15.32%` (ASR-style), while ROUGE-1 nudged up across all title-free conditions (`11.32 -> 11.75`, `10.87 -> 11.05`, `10.80 -> 11.02`, best single bullet `13.44 -> 13.76`).
+  2. **More abstraction means more entity risk:** unsupported-entity summaries rose from `1.5%` to `4.23%` (clean) and `10.17%` (ASR-style), still well below human references (`20.9%`), because the model is no longer copying the lead verbatim.
+  3. **mBART-50's capacity ceiling remains:** title-free ROUGE-1 (`11.75`) still trails Lead-1 (`12.52`) and Oromo-pretrained models such as AfriTeVa V2 Large (`22.1`), confirming that mBART-50's lack of Oromo pretraining (and 2.79 tokens/word fertility) is the remaining bottleneck.
+- **Decision:** Adopt `mbart_title_free_om` (`19`) for broadcast/title-free summarization research (it removes the `55.5%` lead-copy shortcut and improves every title-free ROUGE-1 score), while keeping the `11.75` vs. `12.52` Lead-1 gap explicitly documented. Next summarization step is evaluating an Oromo-pretrained backbone (e.g., AfriTeVa V2).

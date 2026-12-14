@@ -125,4 +125,20 @@ The open questions above were measured on the full test split (`n=757`) with the
 ![Title dependence](figures/summarization/fig7_title_dependence.png)
 ![Bullets and faithfulness](figures/summarization/fig8_bullets_and_faithfulness.png)
 
-**Updated bottleneck ranking:** task mismatch (title dependence) is confirmed as bottleneck 1. Truncation drops from 2 to minor for this adapter, since longer input did not help. The next fix is retraining without the title (not started). Figures are regenerated with `python scripts/summarization_figures.py`.
+**Updated bottleneck ranking:** task mismatch (title dependence) was confirmed as bottleneck 1 and tested directly in Notebook 19 (Section 8). Figures are regenerated with `python scripts/summarization_figures.py`.
+
+---
+
+## 8. Follow-Up: Title-Free Retraining (`19_mbart_title_free`, Decision 18)
+
+Retraining mBART-50 LoRA strictly without titles on a 50/50 clean-Qubee + ASR-style mix (`artifacts/models/mbart_title_free_om`, evaluated on full `XL-Sum` test `n=757` in [mbart_title_free_eval_results.json](../artifacts/metrics/mbart/mbart_title_free_eval_results.json)) yields:
+
+| Condition (`XL-Sum` test, `n=757`) | `08` (title-trained) R1 / RL | `19` (title-free) R1 / RL | Lead-copy (`08` -> `19`) | Unsupported entity (`08` -> `19`) |
+| :--- | :--- | :--- | :--- | :--- |
+| B. Article only, 512 tok | `11.32 / 9.74` | **`11.75 / 10.18`** | `55.5%` -> **`19.95%`** | `1.5%` -> `4.23%` |
+| C. Article only, 1,024 tok | `11.35 / 9.77` | `11.40 / 9.94` | `52.1%` -> `15.59%` | `1.6%` -> `6.08%` |
+| D. ASR-style, 512 tok | `10.87 / 9.37` | **`11.05 / 9.54`** | `45.6%` -> **`15.32%`** | `2.6%` -> `10.17%` |
+| E. ASR-style -> bullets | `10.80 / 8.60` (`chrF++` `25.77`) | **`11.02 / 8.80`** (`chrF++` **`25.96`**) | `47.8%` -> **`17.25%`** | `6.1%` -> `21.14%` |
+
+- **What changed:** Lead-opening copying dropped by roughly two-thirds (`55.5% -> 19.95%` clean; `45.6% -> 15.32%` ASR-style), and all title-free conditions improved slightly on ROUGE-1 (best single bullet `13.44 -> 13.76`).
+- **What did not change:** ROUGE-1 (`11.75`) still trails Lead-1 (`12.52`) and Oromo-pretrained models (`18.5`–`22.1`), showing that mBART-50's lack of Oromo pretraining (and 512-token context) is the remaining ceiling.

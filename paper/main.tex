@@ -256,6 +256,9 @@ LoRA (08), 512 tokens & 11.32 & 2.97 & 9.74 & 55.5 \\
 LoRA (08), 1,024 tokens & 11.35 & 2.91 & 9.77 & 52.1 \\
 LoRA (08), ASR-style & 10.87 & 2.67 & 9.37 & 45.6 \\
 LoRA (08), bullets & 10.80 & 2.44 & 8.60 & 47.8 \\
+Title-free LoRA (19), 512 tok & 11.75 & 3.07 & 10.18 & 20.0 \\
+Title-free LoRA (19), ASR-style & 11.05 & 2.62 & 9.54 & 15.3 \\
+Title-free LoRA (19), bullets & 11.02 & 2.32 & 8.80 & 17.3 \\
 Lead-1 baseline & 12.52 & 3.26 & 10.52 & --- \\
 Lead-2 baseline & 13.62 & 3.48 & 10.59 & --- \\
 mT5 \citep{hasan2021xlsum} & 18.70 & 6.17 & 16.19 & --- \\
@@ -283,7 +286,7 @@ AfriTeVa V2 L \citep{oladipo2024scaling} & \textbf{22.1} & \textbf{7.9} & \textb
 
 Table~\ref{tab:sum} summarizes Stage~2. LoRA turns an unusable zero-shot model into a working one, and guarded decoding cut outputs with a repeated trigram from 13.21\% to 0.26\% (ASR-style input) at no cost. All rows in the table were produced by the same code the pipeline runs, on the full test split, with every prediction saved.
 
-\paragraph{The title carried the score.} With the title in its input, our model scores 19.46 ROUGE-1, on par with published systems, but copying the title alone scores 24.23. Broadcasts have no title. Without it, the model scores 11.32, below copying the first sentence (12.52) and 7--11 points below published article-only models (Figure~\ref{fig:sum-fair}). It falls back to copying the article opening: 55.5\% of its summaries take more than 80\% of their words from the first 300 characters, against 0\% of the human references (Figure~\ref{fig:sum-title}). The adapter was trained on inputs that start with the title, so it learned to rely on it.
+\paragraph{The title carried the score.} With the title in its input, our model scores 19.46 ROUGE-1, on par with published systems, but copying the title alone scores 24.23. Broadcasts have no title. Without it, the model scores 11.32, below copying the first sentence (12.52) and 7--11 points below published article-only models (Figure~\ref{fig:sum-fair}). It falls back to copying the article opening: 55.5\% of its summaries take more than 80\% of their words from the first 300 characters, against 0\% of the human references (Figure~\ref{fig:sum-title}). The adapter was trained on inputs that start with the title, so it learned to rely on it. Retraining mBART-50 LoRA strictly without titles on a 50/50 clean and ASR-style mix (19) cuts opening copying to 20.0\% (15.3\% ASR-style) and raises article-only ROUGE-1 to 11.75 (11.05 ASR-style, 25.96 chrF++ for bullets), but still trails Lead-1 (12.52) and Oromo-pretrained models.
 
 \paragraph{Longer input does not help.} mBART-50 splits Oromo into 2.79 tokens per word, so 86.1\% of test articles exceed 512 tokens and the model sees about 60\% of each article. Reading up to 1,024 tokens did not change the score (11.35 vs.\ 11.32), so truncation is not the binding problem for this adapter; the title dependence is.
 
@@ -334,7 +337,7 @@ Rather than surveying many architectures, we compare three candidates that each 
 
 \paragraph{(2) Whisper-small, full fine-tuning} tests whether the gap comes from how we train. It updates all 244M weights for several epochs. Published recipes differ: \citet{abu2025sagalee} use LR $10^{-5}$ for 15 epochs on Whisper-large-v3, and WaxalNet trains Whisper-small at LR $10^{-4}$ with 500 warm-up steps, effective batch 32 and early stopping, with Oromo selected at 3,000 steps \citep{olufemi2026waxalnet}. We will start from the WaxalNet recipe and select on Sagalee dev.
 
-\paragraph{(3) MMS-1B with its Oromo adapter} \citep{pratap2024mms} tests whether a model with native Oromo support and letter-level CTC output makes fewer vowel-length errors. Its released \texttt{orm} adapter covers the Qubee alphabet including the apostrophe, so it needs no proxy token. We first score it without Sagalee training, then train only its language adapter (about 2.5M parameters, the standard recipe uses LR $10^{-3}$ for a few epochs with the 1B base frozen). The evidence is mixed: zero-shot MMS-1B scores 31.9\% on WAXAL Oromo and 65.9\% on FLEURS Oromo, where WAXAL-trained Whisper-small scores 65.4\% and our \ckpt 68.68\%. WaxalNet also finds Whisper-small significantly better than fine-tuned MMS-300M on Oromo and on most Afro-Asiatic languages, so we expect (3) to be a useful comparison rather than a replacement. The assignment requires a fine-tuned Whisper, so Whisper remains the production model in any case.
+\paragraph{(3) MMS-1B with its Oromo adapter} \citep{pratap2024mms} tests whether a model with native Oromo support and letter-level CTC output makes fewer vowel-length errors. Its released \texttt{orm} adapter covers the Qubee alphabet including the apostrophe, so it needs no proxy token. Scored zero-shot on Sagalee dev ($n{=}2{,}387$, greedy CTC, no LM), MMS-1B reaches 42.74\% WER and 9.19\% CER (41.37\% seen, 46.00\% unseen), far better than zero-shot Whisper (124\%) but 16.2 points behind our LoRA-adapted Whisper-small (26.54\%). Even with a native letter-level Oromo adapter, it makes 976 vowel-length-only substitutions (26.3\% of 1-to-1 substitutions) and 52 \textit{hin-} deletions. Adapter-only training (about 2.5M parameters, LR $10^{-3}$ for a few epochs with the 1B base frozen) remains an optional comparison; WaxalNet also finds Whisper-small significantly better than fine-tuned MMS-300M on Oromo, and the assignment requires a fine-tuned Whisper, so Whisper remains the production model.
 
 \section{Limitations}
 \label{sec:limits}
@@ -352,9 +355,9 @@ Rather than surveying many architectures, we compare three candidates that each 
 \section{Future Work}
 \begin{enumerate}
   \setlength\itemsep{0pt}
-  \item The comparison in Section~\ref{sec:plan}: full fine-tuning of Whisper-small (estimated 20\,GPU-hours over two Kaggle sessions) and MMS-1B, zero-shot and with adapter training.
+  \item The comparison in Section~\ref{sec:plan}: full fine-tuning of Whisper-small (estimated 20\,GPU-hours over two Kaggle sessions) and optional MMS-1B adapter training (building on the 42.74\% zero-shot baseline).
   \item A 5--10 clip BBC/VOA broadcast evaluation set with verified transcripts and reference summaries, to measure the cascade end to end.
-  \item Retraining the summarizer without the title, so that training matches the broadcast setting, then comparing against AfriTeVa V2, which is pretrained on Oromo and splits it into fewer tokens.
+  \item Comparing an Oromo-pretrained summarizer (such as AfriTeVa V2, which splits Oromo into fewer tokens) against our title-free mBART-50 adapter (11.75 ROUGE-1).
   \item Targeted fixes for vowel length (n-best rescoring with an Oromo language model) and an ablation of the proxy language token.
 \end{enumerate}
 

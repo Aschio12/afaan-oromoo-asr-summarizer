@@ -102,7 +102,7 @@ Every stronger Whisper result updates all weights and trains much longer. Our tr
 - **Next — three-way architecture comparison** (same dev set, normalizer and buckets):
   1. Whisper-small + LoRA — done (baseline).
   2. Whisper-small, full fine-tune — tests whether the gap is how we train (WaxalNet recipe: LR 1e-4, 500 warm-up, batch 32, early stopping). ~20 GPU-hours.
-  3. Meta MMS-1B with its native Oromo adapter — tests native Oromo support and letter-level output; zero-shot first (notebook 18), then adapter-only training (~2.5M params). Published: 31.9% zero-shot on WAXAL Oromo.
+  3. Meta MMS-1B with its native Oromo adapter — tests native Oromo support and letter-level output; zero-shot on `Sagalee dev` (`notebooks/18_mms_zero_shot_eval`, Decision 17) scored **`42.74%` WER / `9.19%` CER** (still `976` vowel-length-only slips), with adapter-only training (~2.5M params) as an optional follow-up. Published: 31.9% zero-shot on WAXAL Oromo.
 - Also planned: broadcast evaluation and a language-model rescoring test for vowel-length errors.
 
 Full write-up in research-paper format: [`paper/main.tex`](../paper/main.tex).
