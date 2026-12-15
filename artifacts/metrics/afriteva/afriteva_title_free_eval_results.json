@@ -1,0 +1,121 @@
+{
+  "experiment": "Title-Free AfriTeVa V2 Base LoRA (50% clean Qubee + 50% ASR-style, no title)",
+  "repo_sha": "a16f110",
+  "model_id": "castorini/afriteva_v2_base",
+  "seed": 42,
+  "smoke_test": false,
+  "n_test": 757,
+  "split_report": {
+    "raw_counts": {
+      "train": 6063,
+      "validation": 757,
+      "test": 757
+    },
+    "filtered_train_count": 6062,
+    "removed_from_train": 1,
+    "overlap_train_val_texts": 0,
+    "overlap_train_test_texts": 0,
+    "overlap_val_test_texts": 0
+  },
+  "train_style_counts": {
+    "clean_qubee": 3031,
+    "asr_style": 3031
+  },
+  "val_style_counts": {
+    "clean_qubee": 379,
+    "asr_style": 378
+  },
+  "best_checkpoint": "/kaggle/working/afriteva_title_free_om/checkpoint-760",
+  "best_val_rougeL": 11.77,
+  "decoding": {
+    "num_beams": 4,
+    "no_repeat_ngram_size": 3,
+    "repetition_penalty": 1.2,
+    "max_new_tokens": 96
+  },
+  "window_tokens": 400,
+  "timings_s": {
+    "train_wall_s": 3739.7,
+    "B_af_text_512": 239.1,
+    "C_af_text_1024": 421.4,
+    "D_af_asr_text_512": 227.0,
+    "E_af_asr_bullets": 560.8,
+    "A_af_title_text_512": 225.8
+  },
+  "results": {
+    "B_af_text_512": {
+      "rouge1": 15.01,
+      "rouge2": 5.13,
+      "rougeL": 13.22,
+      "chrf++": 24.05,
+      "pred_words_mean": 13.9,
+      "repeat_3gram_pct": 0.66,
+      "lead_copy_pct": 3.43,
+      "entity_precision_source_pct": 91.21,
+      "entities_total": 1434,
+      "entities_unsupported": 126,
+      "pct_summaries_with_entities": 99.74,
+      "pct_summaries_with_unsupported_entity": 14.27
+    },
+    "C_af_text_1024": {
+      "rouge1": 14.93,
+      "rouge2": 5.33,
+      "rougeL": 13.25,
+      "chrf++": 24.03,
+      "pred_words_mean": 13.7,
+      "repeat_3gram_pct": 0.4,
+      "lead_copy_pct": 2.77,
+      "entity_precision_source_pct": 91.17,
+      "entities_total": 1381,
+      "entities_unsupported": 122,
+      "pct_summaries_with_entities": 99.47,
+      "pct_summaries_with_unsupported_entity": 14.27
+    },
+    "D_af_asr_text_512": {
+      "rouge1": 13.97,
+      "rouge2": 4.68,
+      "rougeL": 12.49,
+      "chrf++": 22.87,
+      "pred_words_mean": 13.7,
+      "repeat_3gram_pct": 0.66,
+      "lead_copy_pct": 3.43,
+      "entity_precision_source_pct": 87.77,
+      "entities_total": 1276,
+      "entities_unsupported": 156,
+      "pct_summaries_with_entities": 99.08,
+      "pct_summaries_with_unsupported_entity": 18.23
+    },
+    "E_af_asr_bullets": {
+      "rouge1": 13.81,
+      "rouge2": 4.41,
+      "rougeL": 11.77,
+      "chrf++": 27.05,
+      "pred_words_mean": 27.0,
+      "repeat_3gram_pct": 0.8,
+      "lead_copy_pct": 3.29,
+      "entity_precision_source_pct": 85.64,
+      "entities_total": 2527,
+      "entities_unsupported": 363,
+      "pct_summaries_with_entities": 99.74,
+      "pct_summaries_with_unsupported_entity": 31.18,
+      "windows_mean": 1.97,
+      "bullets_mean": 1.97,
+      "pct_single_bullet": 37.3,
+      "best_bullet_rouge1_mean": 16.06
+    },
+    "A_af_title_text_512": {
+      "rouge1": 19.11,
+      "rouge2": 7.42,
+      "rougeL": 17.08,
+      "chrf++": 25.94,
+      "pred_words_mean": 13.0,
+      "repeat_3gram_pct": 0.13,
+      "lead_copy_pct": 1.72,
+      "entity_precision_source_pct": 92.18,
+      "entities_total": 1355,
+      "entities_unsupported": 106,
+      "pct_summaries_with_entities": 99.6,
+      "pct_summaries_with_unsupported_entity": 11.89
+    }
+  }
+}

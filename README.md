@@ -54,12 +54,14 @@ afaan-oromoo-asr-summarizer/
 │   │   ├── whisper/                    # ASR WER/CER: zero-shot, LoRA, Sagalee dev, beam, seen/unseen, test
 │   │   ├── mms/                        # MMS-1B (orm) zero-shot Sagalee dev benchmark
 │   │   ├── mbart/                      # Summarization ROUGE/chrF++: zero-shot, LoRA, noise-aware, title-free
+│   │   ├── afriteva/                   # Title-free AfriTeVa V2 Base LoRA benchmark (Decision 19)
 │   │   └── cascade/                    # Whisper → mBART error & cascade audit
 │   ├── models/
 │   │   ├── whisper_lora_om/            # Stage 1 Whisper-small LoRA adapter (ckpt-2000)
 │   │   ├── whisper_lora_om_continued/  # Stage 1 adapter after +1,000 steps (current best, Decision 14)
 │   │   ├── mbart_lora_om/              # Stage 2 mBART-50 LoRA adapter (title-trained baseline)
 │   │   ├── mbart_title_free_om/        # Stage 2 mBART-50 LoRA adapter trained without titles (Decision 18)
+│   │   ├── afriteva_title_free_om/     # Stage 2 AfriTeVa V2 Base LoRA adapter (title-free, Decision 19)
 │   │   └── mbart_noise_aware_om/       # Experiment 1 noise-aware mBART adapter (not adopted)
 │   ├── tensorboard/                    # Training curves
 │   └── tokenizers/
@@ -94,7 +96,8 @@ afaan-oromoo-asr-summarizer/
 │   ├── 16_summarizer_honest_eval/      # Title/no-title, 512/1024, bullets, entity metric, end-to-end run
 │   ├── 17_whisper_test_eval/           # One-time Sagalee test scoring of the final Whisper adapter
 │   ├── 18_mms_zero_shot_eval/          # Architecture comparison: MMS-1B (orm) zero-shot on Sagalee dev (42.74% WER)
-│   └── 19_mbart_title_free/            # Title-free mBART-50 LoRA training & honest test evaluation
+│   ├── 19_mbart_title_free/            # Title-free mBART-50 LoRA training & honest test evaluation
+│   └── 20_afriteva_title_free/         # Title-free AfriTeVa V2 Base LoRA training & comparison (15.01 ROUGE-1)
 ├── paper/                              # Research paper (LaTeX, ACL format): main.tex, references.bib, main.pdf
 ├── scripts/
 │   ├── build_nb17.py                   # Builds notebook 17 from notebook 13's cells

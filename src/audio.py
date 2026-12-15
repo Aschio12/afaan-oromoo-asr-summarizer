@@ -72,7 +72,7 @@ def chunk_waveform(
     chunk_seconds: float = MAX_CHUNK_SECONDS,
     overlap_seconds: float = 0.5,
     snap_to_silence: bool = True,
-    search_window_seconds: float = 3.0,
+    search_window_seconds: float = 10.0,
 ) -> list[torch.Tensor]:
     """Split a 1D waveform into <=30s chunks for Whisper inference.
 

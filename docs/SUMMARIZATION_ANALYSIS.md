@@ -143,3 +143,18 @@ Retraining mBART-50 LoRA strictly without titles on a 50/50 clean-Qubee + ASR-st
 - **What changed:** Lead-opening copying dropped by roughly two-thirds (`55.5% -> 19.95%` clean; `45.6% -> 15.32%` ASR-style), and all title-free conditions improved slightly on ROUGE-1 (best single bullet `13.44 -> 13.76`).
 - **What did not change:** ROUGE-1 (`11.75`) still trails Lead-1 (`12.52`) and Oromo-pretrained models (`18.5`–`22.1`), showing that mBART-50's lack of Oromo pretraining (and 512-token context) is the remaining ceiling.
 - **Manual 50-row audit ([mbart_title_free_audit_sheet.csv](../artifacts/metrics/mbart/mbart_title_free_audit_sheet.csv)):** `12` `faithful` (`24%`), `8` `minor_distortion` (`16%`), `30` `hallucinated_entity` (`60%`; `21/25` flagged, `9/25` unflagged). When mBART-50 stops copying the opening sentence, it frequently falls back to high-frequency `XL-Sum` priors (`"Ministirri Muummee Abiy Ahimad"`, `"Pirezidantiin Itoophiyaa"`), reinforcing the case for testing an Oromo-pretrained summarizer (AfriTeVa V2).
+
+---
+
+## 9. Follow-Up: Oromo-Pretrained Backbone — AfriTeVa V2 Base (`20_afriteva_title_free`, Decision 19)
+
+Training `castorini/afriteva_v2_base` (428M) with LoRA under the exact same title-free 50/50 protocol ([afriteva_title_free_eval_results.json](../artifacts/metrics/afriteva/afriteva_title_free_eval_results.json)):
+
+| Condition (`XL-Sum` test, `n=757`) | mBART `19` (R1 / RL) | **AfriTeVa `20` (R1 / RL)** | Lead-copy (`19` -> `20`) | Unsupported entity (`19` -> `20`) |
+| :--- | :--- | :--- | :--- | :--- |
+| B. Article only, 512 tok | `11.75 / 10.18` | **`15.01 / 13.22`** | `19.95%` -> **`3.43%`** | `4.23%` -> `14.27%` |
+| C. Article only, 1,024 tok | `11.40 / 9.94` | **`14.93 / 13.25`** | `15.59%` -> **`2.77%`** | `6.08%` -> `14.27%` |
+| D. ASR-style, 512 tok | `11.05 / 9.54` | **`13.97 / 12.49`** | `15.32%` -> **`3.43%`** | `10.17%` -> `18.23%` |
+| E. ASR-style -> bullets | `11.02 / 8.80` (`chrF++` `25.96`) | **`13.81 / 11.77`** (`chrF++` **`27.05`**) | `17.25%` -> **`3.29%`** | `21.14%` -> `31.18%` |
+
+- **Result:** Switching to an Oromo-pretrained backbone lifts title-free ROUGE-1 by **`+3.26`** (`11.75 -> 15.01`), beats `Lead-1` (`12.52`) and `Lead-2` (`13.62`), cuts opening-sentence copying to **`3.43%`**, and reduces windows/article from `2.61` to `1.97`, at the cost of higher unsupported-entity flags (`14.27%` clean / `31.18%` bullets).

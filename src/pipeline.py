@@ -13,6 +13,7 @@ The summarizer never receives a title: broadcasts have none.
 
 from __future__ import annotations
 
+import json
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -22,12 +23,14 @@ import torch
 
 from .audio import TARGET_SAMPLE_RATE, chunk_waveform, load_and_resample
 from .normalize import normalize_qubee_asr, normalize_qubee_text, script_profile
+from .summary_metrics import entity_precision_source, unsupported_entities
 
 WHISPER_BASE = "openai/whisper-small"
 WHISPER_LANGUAGE = "so"
 WHISPER_GEN_KWARGS = {"num_beams": 4, "max_new_tokens": 225}
 
 MBART_BASE = "facebook/mbart-large-50-many-to-many-mmt"
+AFRITEVA_BASE = "castorini/afriteva_v2_base"
 MBART_LANGUAGE = "sw_KE"
 MBART_MAX_INPUT_TOKENS = 512
 MBART_GEN_KWARGS = {
@@ -65,16 +68,38 @@ def load_whisper(adapter_dir: str | Path, device: str = "cuda", dtype: torch.dty
     return processor, model
 
 
-def load_mbart(adapter_dir: str | Path, device: str = "cuda", dtype: torch.dtype | None = None):
-    from peft import PeftModel
-    from transformers import MBart50TokenizerFast, MBartForConditionalGeneration
+def _detect_summarizer_base(adapter_dir: str | Path) -> str:
+    cfg_path = Path(adapter_dir) / "adapter_config.json"
+    if cfg_path.exists():
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        base = cfg.get("base_model_name_or_path", "")
+        if base:
+            return base
+    return AFRITEVA_BASE if "afriteva" in str(adapter_dir).lower() else MBART_BASE
 
-    dtype = dtype or _default_dtype(device)
-    tokenizer = MBart50TokenizerFast.from_pretrained(MBART_BASE, src_lang=MBART_LANGUAGE, tgt_lang=MBART_LANGUAGE)
-    base = MBartForConditionalGeneration.from_pretrained(MBART_BASE, torch_dtype=dtype)
+
+def load_summarizer(adapter_dir: str | Path, device: str = "cuda", dtype: torch.dtype | None = None):
+    """Load either an mBART-50 or AfriTeVa V2 LoRA summarization adapter."""
+    from peft import PeftModel
+    from transformers import AutoModelForSeq2SeqLM, AutoTokenizer, MBart50TokenizerFast, MBartForConditionalGeneration
+
+    base_id = _detect_summarizer_base(adapter_dir)
+    if "mbart" in base_id.lower():
+        dtype = dtype or _default_dtype(device)
+        tokenizer = MBart50TokenizerFast.from_pretrained(base_id, src_lang=MBART_LANGUAGE, tgt_lang=MBART_LANGUAGE)
+        base = MBartForConditionalGeneration.from_pretrained(base_id, torch_dtype=dtype)
+    else:
+        # T5/AfriTeVa overflows in fp16 on T4; keep fp32 on CUDA.
+        tokenizer = AutoTokenizer.from_pretrained(base_id)
+        base = AutoModelForSeq2SeqLM.from_pretrained(base_id, torch_dtype=torch.float32)
     model = PeftModel.from_pretrained(base, str(adapter_dir)).to(device)
     model.eval()
     return tokenizer, model
+
+
+def load_mbart(adapter_dir: str | Path, device: str = "cuda", dtype: torch.dtype | None = None):
+    """Backward-compatible alias for ``load_summarizer``."""
+    return load_summarizer(adapter_dir, device=device, dtype=dtype)
 
 
 @torch.no_grad()
@@ -162,15 +187,38 @@ def _tidy_bullet(text: str) -> str:
     return text[:1].upper() + text[1:] if text else text
 
 
+def _lead_anchor(window_one: str, max_words: int = 24) -> str:
+    """Extract a compact opening context from window 1 for subsequent chunks."""
+    words = window_one.split()
+    return " ".join(words[:max_words])
+
+
 @torch.no_grad()
-def summarize_texts(texts: Sequence[str], tokenizer, model, batch_size: int = 8, max_input_tokens: int = MBART_MAX_INPUT_TOKENS) -> list[str]:
-    """One guarded-decoding mBART summary per input text (no title)."""
+def summarize_texts(
+    texts: Sequence[str],
+    tokenizer,
+    model,
+    batch_size: int = 8,
+    max_input_tokens: int = MBART_MAX_INPUT_TOKENS,
+    task_prefix: str = "",
+) -> list[str]:
+    """One guarded-decoding summary per input text (supports mBART-50 and AfriTeVa V2)."""
     device = next(model.parameters()).device
-    forced = tokenizer.lang_code_to_id[MBART_LANGUAGE]
+    gen_kwargs = dict(MBART_GEN_KWARGS)
+    if hasattr(tokenizer, "lang_code_to_id") and MBART_LANGUAGE in tokenizer.lang_code_to_id:
+        gen_kwargs["forced_bos_token_id"] = tokenizer.lang_code_to_id[MBART_LANGUAGE]
+
     out: list[str] = []
-    for i in range(0, len(texts), batch_size):
-        enc = tokenizer(list(texts[i : i + batch_size]), max_length=max_input_tokens, truncation=True, padding=True, return_tensors="pt").to(device)
-        gen = model.generate(**enc, forced_bos_token_id=forced, **MBART_GEN_KWARGS)
+    prefixed = [f"{task_prefix}{t}" if task_prefix else t for t in texts]
+    for i in range(0, len(prefixed), batch_size):
+        enc = tokenizer(
+            list(prefixed[i : i + batch_size]),
+            max_length=max_input_tokens,
+            truncation=True,
+            padding=True,
+            return_tensors="pt",
+        ).to(device)
+        gen = model.generate(**enc, **gen_kwargs)
         out.extend(normalize_qubee_text(s) for s in tokenizer.batch_decode(gen, skip_special_tokens=True))
     return out
 
@@ -181,15 +229,26 @@ def summarize_bullets_batch(
     model,
     max_tokens: int = WINDOW_TOKENS,
     batch_size: int = 8,
+    anchor_lead_context: bool = True,
+    task_prefix: str = "",
 ) -> list[tuple[list[str], list[str]]]:
     """Chunk-then-summarize many documents, batching windows across documents.
 
-    Each document is a string or a list of segments. Returns one ``(bullets, windows)`` per document.
+    When ``anchor_lead_context`` is True, chunks 2+ receive a short opening anchor
+    from chunk 1 so entity references remain grounded across window boundaries.
+    Returns one ``(bullets, windows)`` per document.
     """
     count = lambda t: len(tokenizer(t, add_special_tokens=True)["input_ids"])
     per_doc = [split_into_windows([d] if isinstance(d, str) else d, count, max_tokens=max_tokens) for d in documents]
-    flat = [w for ws in per_doc for w in ws]
-    summaries = summarize_texts(flat, tokenizer, model, batch_size=batch_size)
+    flat: list[str] = []
+    for ws in per_doc:
+        if anchor_lead_context and len(ws) > 1:
+            anchor = _lead_anchor(ws[0])
+            flat.append(ws[0])
+            flat.extend(f"{anchor}. {w}" for w in ws[1:])
+        else:
+            flat.extend(ws)
+    summaries = summarize_texts(flat, tokenizer, model, batch_size=batch_size, task_prefix=task_prefix)
     out, i = [], 0
     for ws in per_doc:
         out.append((dedupe_bullets([_tidy_bullet(s) for s in summaries[i : i + len(ws)]]), ws))
@@ -203,9 +262,19 @@ def summarize_bullets(
     model,
     max_tokens: int = WINDOW_TOKENS,
     batch_size: int = 8,
+    anchor_lead_context: bool = True,
+    task_prefix: str = "",
 ) -> tuple[list[str], list[str]]:
     """Chunk-then-summarize one document. Returns ``(bullets, windows)``; one bullet per window after de-duplication."""
-    return summarize_bullets_batch([segments], tokenizer, model, max_tokens=max_tokens, batch_size=batch_size)[0]
+    return summarize_bullets_batch(
+        [segments],
+        tokenizer,
+        model,
+        max_tokens=max_tokens,
+        batch_size=batch_size,
+        anchor_lead_context=anchor_lead_context,
+        task_prefix=task_prefix,
+    )[0]
 
 
 def format_bullets(bullets: Sequence[str]) -> str:
@@ -221,6 +290,8 @@ class PipelineResult:
     script_check: dict
     audio_seconds: float
     timings: dict = field(default_factory=dict)
+    flagged_entities: list[list[str]] = field(default_factory=list)
+    entity_audit: dict = field(default_factory=dict)
 
     @property
     def summary(self) -> str:
@@ -230,10 +301,19 @@ class PipelineResult:
 class OromoBroadcastPipeline:
     """Holds both models; ``run(audio_path)`` returns transcript and bulleted summary."""
 
-    def __init__(self, whisper_adapter: str | Path, mbart_adapter: str | Path, device: str | None = None):
+    def __init__(
+        self,
+        whisper_adapter: str | Path,
+        mbart_adapter: str | Path | None = None,
+        device: str | None = None,
+        summarizer_adapter: str | Path | None = None,
+    ):
+        adapter = summarizer_adapter or mbart_adapter
+        if adapter is None:
+            raise ValueError("Provide summarizer_adapter (or mbart_adapter).")
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         self.w_processor, self.w_model = load_whisper(whisper_adapter, self.device)
-        self.m_tokenizer, self.m_model = load_mbart(mbart_adapter, self.device)
+        self.m_tokenizer, self.m_model = load_summarizer(adapter, self.device)
 
     def run(self, audio_path: str | Path) -> PipelineResult:
         t0 = time.time()
@@ -245,6 +325,8 @@ class OromoBroadcastPipeline:
         bullets, windows = summarize_bullets(texts, self.m_tokenizer, self.m_model)
         t3 = time.time()
         transcript = " ".join(t for t in texts if t)
+        flagged = [unsupported_entities(transcript, b)[1] for b in bullets]
+        audit = entity_precision_source([transcript], [" ".join(bullets)]) if bullets else {}
         return PipelineResult(
             segments=texts,
             transcript=transcript,
@@ -253,4 +335,6 @@ class OromoBroadcastPipeline:
             script_check=script_profile(transcript),
             audio_seconds=round(waveform.numel() / sr, 1),
             timings={"audio_s": round(t1 - t0, 2), "asr_s": round(t2 - t1, 2), "summary_s": round(t3 - t2, 2)},
+            flagged_entities=flagged,
+            entity_audit=audit,
         )

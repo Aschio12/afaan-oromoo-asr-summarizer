@@ -253,3 +253,22 @@ This log records every strategic choice, empirical observation, and pivot for **
   3. **mBART-50's capacity ceiling remains:** title-free ROUGE-1 (`11.75`) still trails Lead-1 (`12.52`) and Oromo-pretrained models such as AfriTeVa V2 Large (`22.1`), confirming that mBART-50's lack of Oromo pretraining (and 2.79 tokens/word fertility) is the remaining bottleneck.
   4. **Manual 50-row faithfulness audit (`mbart_title_free_audit_sheet.csv`):** Across the stratified 50-row sample (`25` flagged by the entity metric + `25` unflagged), `12` (`24%`) are `faithful`, `8` (`16%`) have `minor_distortion` (spelling/number slips on source entities), and `30` (`60%`) have `hallucinated_entity` — predominantly injecting high-frequency `XL-Sum` training priors (`"Ministirri Muummee Abiy Ahimad"`, `"Pirezidantiin Itoophiyaa"`) into unrelated articles. The automated entity metric caught `21/25` (`84%`) precision on its flagged half, while `9/25` (`36%`) of unflagged rows still contained hallucinations missed by 5-char prefix matching.
 - **Decision:** Adopt `mbart_title_free_om` (`19`) for broadcast/title-free summarization research (it removes the `55.5%` lead-copy shortcut and improves every title-free ROUGE-1 score), while keeping the `11.75` vs. `12.52` Lead-1 gap explicitly documented. Next summarization step is evaluating an Oromo-pretrained backbone (e.g., AfriTeVa V2).
+
+---
+
+## Decision 19: Title-Free AfriTeVa V2 Base LoRA (`20_afriteva_title_free`) — `15.01` ROUGE-1, Beats Lead-1/Lead-2
+- **Setup:** Trained `castorini/afriteva_v2_base` (428M, Oromo-pretrained) with LoRA (`r=16`, `alpha=32`, T5 attention projections `q, k, v, o`) on the exact same title-free `XL-Sum` Oromo 50/50 clean + ASR-style split (`n=6,062` train, `757` val; `fp32` on T4, `3,739.7 s`; best checkpoint at step `760`, val ROUGE-L `11.77`). Evaluated on the full `XL-Sum` test split (`n=757`). Adapter: [afriteva_title_free_om](../artifacts/models/afriteva_title_free_om/), results: [afriteva_title_free_eval_results.json](../artifacts/metrics/afriteva/afriteva_title_free_eval_results.json), audit sheet: [afriteva_title_free_audit_sheet.csv](../artifacts/metrics/afriteva/afriteva_title_free_audit_sheet.csv).
+
+| `XL-Sum` test (`n=757`) | mBART `19` (R1 / R2 / RL) | **AfriTeVa `20` (R1 / R2 / RL)** | chrF++ (`19` -> `20`) | Copies opening (`19` -> `20`) | Unsupported entity (`19` -> `20`) |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| B. Article only, 512 tok | `11.75 / 3.07 / 10.18` | **`15.01 / 5.13 / 13.22`** | `21.49` -> **`24.05`** | `19.95%` -> **`3.43%`** | `4.23%` -> `14.27%` |
+| C. Article only, 1,024 tok | `11.40 / 3.01 / 9.94` | **`14.93 / 5.33 / 13.25`** | `21.43` -> **`24.03`** | `15.59%` -> **`2.77%`** | `6.08%` -> `14.27%` |
+| D. ASR-style, 512 tok | `11.05 / 2.62 / 9.54` | **`13.97 / 4.68 / 12.49`** | `20.87` -> **`22.87`** | `15.32%` -> **`3.43%`** | `10.17%` -> `18.23%` |
+| E. ASR-style -> bullets | `11.02 / 2.32 / 8.80` | **`13.81 / 4.41 / 11.77`** | `25.96` -> **`27.05`** | `17.25%` -> **`3.29%`** | `21.14%` -> `31.18%` |
+| A. Title + article, 512 tok | `14.73 / 4.89 / 13.20` | `19.11 / 7.42 / 17.08` | `23.23` -> `25.94` | `14.40%` -> `1.72%` | `3.83%` -> `11.89%` |
+
+- **Findings:**
+  1. **Oromo pretraining breaks the Lead-1/Lead-2 ceiling:** Article-only ROUGE-1 jumps **`+3.26`** (`11.75 -> 15.01`), ROUGE-2 jumps `+67%` (`3.07 -> 5.13`), and ASR-style bullets reach `13.81` ROUGE-1 / `27.05` chrF++ (best single bullet `16.06`), beating both `Lead-1` (`12.52`) and `Lead-2` (`13.62`).
+  2. **Virtually eliminates lead-copying:** Opening-sentence copying drops to **`3.29%–3.43%`** across all title-free conditions (vs. `55.5%` for `08` and `19.95%` for `19`), and AfriTeVa's Oromo-pretrained tokenizer reduces chunked windows per article from `2.61` to `1.97`.
+  3. **Entity hallucination remains a trade-off:** More aggressive abstraction raises unsupported-entity flags (`14.27%` clean, `31.18%` bullets), and inspection of `afriteva_title_free_audit_sheet.csv` still shows occasional `XL-Sum` entity-prior injections (e.g., `"Ministirri Muummee Itoophiyaa Abiy Ahimad"`).
+- **Decision:** Keep `mBART-50` (`mbart_title_free_om`) as the assignment-required production summarizer (`REQUIREMENTS.md`), and report `afriteva_title_free_om` (`20`) as the strongest title-free research architecture (`15.01` ROUGE-1), proving that Oromo pretraining was the primary bottleneck in Stage 2.

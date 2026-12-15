@@ -20,16 +20,17 @@ from src.pipeline import (
 
 DEFAULT_WHISPER_ADAPTER = Path("artifacts/models/whisper_lora_om_continued")
 DEFAULT_MBART_ADAPTER = Path("artifacts/models/mbart_title_free_om")
+AFRITEVA_ADAPTER = Path("artifacts/models/afriteva_title_free_om")
 FALLBACK_MBART_ADAPTER = Path("artifacts/models/mbart_lora_om")
 CUSTOM_BPE_PATH = Path("artifacts/tokenizers/afaan_oromoo_bpe_12k.json")
 SAMPLE_AUDIO_DIRS = [Path("data/broadcasts"), Path("data/samples"), Path("data")]
 AUDIO_EXTS = {".wav", ".mp3", ".flac", ".ogg", ".m4a"}
 
 
-@st.cache_resource(show_spinner="Loading Whisper + mBART LoRA adapters...")
-def get_pipeline(whisper_dir: str, mbart_dir: str) -> OromoBroadcastPipeline:
+@st.cache_resource(show_spinner="Loading Whisper + summarizer LoRA adapters...")
+def get_pipeline(whisper_dir: str, summarizer_dir: str) -> OromoBroadcastPipeline:
     """Load and cache the end-to-end ASR + summarization pipeline."""
-    return OromoBroadcastPipeline(whisper_adapter=whisper_dir, mbart_adapter=mbart_dir)
+    return OromoBroadcastPipeline(whisper_adapter=whisper_dir, summarizer_adapter=summarizer_dir)
 
 
 @st.cache_resource
@@ -68,22 +69,26 @@ def render_sidebar() -> tuple[str, str]:
         "Whisper LoRA adapter",
         value=str(DEFAULT_WHISPER_ADAPTER),
     )
-    mbart_options = [
-        str(p)
-        for p in (DEFAULT_MBART_ADAPTER, FALLBACK_MBART_ADAPTER)
-        if p.exists()
-    ] or [str(DEFAULT_MBART_ADAPTER)]
-    mbart_dir = st.sidebar.selectbox(
-        "mBART LoRA adapter",
-        options=mbart_options,
-        help="mbart_title_free_om (19) is trained without titles for broadcast use.",
+    summarizer_choices = {
+        "mBART-50 Title-Free (Course Stack)": DEFAULT_MBART_ADAPTER,
+        "AfriTeVa V2 Base (Oromo-Pretrained)": AFRITEVA_ADAPTER,
+        "mBART-50 Title-Trained (08 Baseline)": FALLBACK_MBART_ADAPTER,
+    }
+    available_labels = [label for label, p in summarizer_choices.items() if p.exists()]
+    if not available_labels:
+        available_labels = ["mBART-50 Title-Free (Course Stack)"]
+    selected_label = st.sidebar.radio(
+        "Summarizer backbone",
+        options=available_labels,
+        help="mBART-50 satisfies the course stack; AfriTeVa V2 Base is the Oromo-pretrained research model (15.01 ROUGE-1).",
     )
+    summarizer_dir = str(summarizer_choices[selected_label])
     st.sidebar.divider()
     st.sidebar.markdown(
         "**Pipeline:** `16 kHz mono -> Whisper-small + LoRA (so proxy, 4-beam) "
-        "-> Qubee normalizer -> mBART-50 + LoRA (sw_KE proxy, guarded)`"
+        "-> Qubee normalizer -> Lead-anchored chunked summarization + entity guard`"
     )
-    return whisper_dir, mbart_dir
+    return whisper_dir, summarizer_dir
 
 
 def render_pipeline_tab(whisper_dir: str, mbart_dir: str) -> None:
@@ -136,8 +141,11 @@ def render_pipeline_tab(whisper_dir: str, mbart_dir: str) -> None:
 
             st.markdown("### Bulleted Summary")
             if result.bullets:
-                for b in result.bullets:
+                for idx, b in enumerate(result.bullets):
+                    flagged = result.flagged_entities[idx] if idx < len(result.flagged_entities) else []
                     st.markdown(f"- {b}")
+                    if flagged:
+                        st.warning(f"Ungrounded entity flag: {', '.join(flagged)}")
             else:
                 st.info("No summary bullets generated.")
 
@@ -254,6 +262,8 @@ def render_metrics_tab() -> None:
             {"System": "mBART-50 LoRA (08, article only)", "ROUGE-1": 11.32, "ROUGE-L": 9.74, "Lead-Copy (%)": 55.5},
             {"System": "mBART-50 LoRA (19, title-free)", "ROUGE-1": 11.75, "ROUGE-L": 10.18, "Lead-Copy (%)": 19.95},
             {"System": "mBART-50 LoRA (19, ASR-style)", "ROUGE-1": 11.05, "ROUGE-L": 9.54, "Lead-Copy (%)": 15.32},
+            {"System": "AfriTeVa V2 Base (20, title-free)", "ROUGE-1": 15.01, "ROUGE-L": 13.22, "Lead-Copy (%)": 3.43},
+            {"System": "AfriTeVa V2 Base (20, ASR-style)", "ROUGE-1": 13.97, "ROUGE-L": 12.49, "Lead-Copy (%)": 3.43},
         ],
         use_container_width=True,
     )

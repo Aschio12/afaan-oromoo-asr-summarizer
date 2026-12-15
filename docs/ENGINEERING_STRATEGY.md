@@ -110,7 +110,7 @@ Because these datasets do not provide matched `(audio, transcript, summary)` tri
 | Component | Configuration | Score | Source |
 | :--- | :--- | :--- | :--- |
 | Whisper ASR | `whisper-small` + LoRA continued `checkpoint-1000` (`artifacts/models/whisper_lora_om_continued`), `language="so"`, `num_beams=4` | `26.54%` WER / `5.75%` CER (`Sagalee dev`, `n=2,387`); seen `25.01%`, unseen `30.73%`. `Sagalee test`: **`23.29%` / `5.13%`** | Decisions 14, 16 |
-| mBART summarizer | `mbart_lora_om` (`08`) for title-fed comparison; `mbart_title_free_om` (`19`) for title-free/broadcast use, guarded decoding | `08`: `19.46` R1 with title / `11.32` article-only (`55.5%` lead-copy); `19`: `11.75` article-only (`19.95%` lead-copy) | Decisions 15, 18 |
+| mBART summarizer | `mbart_lora_om` (`08`) for title-fed comparison; `mbart_title_free_om` (`19`) for title-free/broadcast use, guarded decoding (required by spec). Research comparison: `afriteva_title_free_om` (`20`) | `08`: `19.46` R1 with title / `11.32` article-only (`55.5%` lead-copy); `19`: `11.75` article-only (`19.95%` lead-copy); `20` AfriTeVa V2: **`15.01`** article-only (`3.43%` lead-copy) | Decisions 15, 18, 19 |
 
 `Sagalee test` was scored once in notebook 17 (Decision 16); it must not be used for further model selection.
 

@@ -259,6 +259,9 @@ LoRA (08), bullets & 10.80 & 2.44 & 8.60 & 47.8 \\
 Title-free LoRA (19), 512 tok & 11.75 & 3.07 & 10.18 & 20.0 \\
 Title-free LoRA (19), ASR-style & 11.05 & 2.62 & 9.54 & 15.3 \\
 Title-free LoRA (19), bullets & 11.02 & 2.32 & 8.80 & 17.3 \\
+AfriTeVa V2 Base (20), 512 tok & 15.01 & 5.13 & 13.22 & 3.4 \\
+AfriTeVa V2 Base (20), ASR-style & 13.97 & 4.68 & 12.49 & 3.4 \\
+AfriTeVa V2 Base (20), bullets & 13.81 & 4.41 & 11.77 & 3.3 \\
 Lead-1 baseline & 12.52 & 3.26 & 10.52 & --- \\
 Lead-2 baseline & 13.62 & 3.48 & 10.59 & --- \\
 mT5 \citep{hasan2021xlsum} & 18.70 & 6.17 & 16.19 & --- \\
@@ -286,7 +289,7 @@ AfriTeVa V2 L \citep{oladipo2024scaling} & \textbf{22.1} & \textbf{7.9} & \textb
 
 Table~\ref{tab:sum} summarizes Stage~2. LoRA turns an unusable zero-shot model into a working one, and guarded decoding cut outputs with a repeated trigram from 13.21\% to 0.26\% (ASR-style input) at no cost. All rows in the table were produced by the same code the pipeline runs, on the full test split, with every prediction saved.
 
-\paragraph{The title carried the score.} With the title in its input, our model scores 19.46 ROUGE-1, on par with published systems, but copying the title alone scores 24.23. Broadcasts have no title. Without it, the model scores 11.32, below copying the first sentence (12.52) and 7--11 points below published article-only models (Figure~\ref{fig:sum-fair}). It falls back to copying the article opening: 55.5\% of its summaries take more than 80\% of their words from the first 300 characters, against 0\% of the human references (Figure~\ref{fig:sum-title}). The adapter was trained on inputs that start with the title, so it learned to rely on it. Retraining mBART-50 LoRA strictly without titles on a 50/50 clean and ASR-style mix (19) cuts opening copying to 20.0\% (15.3\% ASR-style) and raises article-only ROUGE-1 to 11.75 (11.05 ASR-style, 25.96 chrF++ for bullets), but still trails Lead-1 (12.52) and Oromo-pretrained models.
+\paragraph{The title carried the score.} With the title in its input, our model scores 19.46 ROUGE-1, on par with published systems, but copying the title alone scores 24.23. Broadcasts have no title. Without it, the model scores 11.32, below copying the first sentence (12.52) and 7--11 points below published article-only models (Figure~\ref{fig:sum-fair}). It falls back to copying the article opening: 55.5\% of its summaries take more than 80\% of their words from the first 300 characters, against 0\% of the human references (Figure~\ref{fig:sum-title}). The adapter was trained on inputs that start with the title, so it learned to rely on it. Retraining mBART-50 LoRA strictly without titles on a 50/50 clean and ASR-style mix (19) cuts opening copying to 20.0\% (15.3\% ASR-style) and raises article-only ROUGE-1 to 11.75 (11.05 ASR-style, 25.96 chrF++ for bullets), but still trails Lead-1 (12.52) and Oromo-pretrained models. Replacing mBART-50 with Oromo-pretrained AfriTeVa V2 Base under the exact same title-free LoRA protocol (20) lifts article-only ROUGE-1 to 15.01 (5.13 ROUGE-2, 13.22 ROUGE-L, 24.05 chrF++), beats both Lead-1 (12.52) and Lead-2 (13.62), cuts opening copying to 3.4\%, and reaches 13.81 ROUGE-1 / 27.05 chrF++ on ASR-style bullets (best single bullet 16.06), confirming that Oromo pretraining was the primary Stage~2 bottleneck (at the cost of higher unsupported-entity flags: 14.3\% clean, 31.2\% bullets).
 
 \paragraph{Longer input does not help.} mBART-50 splits Oromo into 2.79 tokens per word, so 86.1\% of test articles exceed 512 tokens and the model sees about 60\% of each article. Reading up to 1,024 tokens did not change the score (11.35 vs.\ 11.32), so truncation is not the binding problem for this adapter; the title dependence is.
 
@@ -357,12 +360,12 @@ Rather than surveying many architectures, we compare three candidates that each 
   \setlength\itemsep{0pt}
   \item The comparison in Section~\ref{sec:plan}: full fine-tuning of Whisper-small (estimated 20\,GPU-hours over two Kaggle sessions) and optional MMS-1B adapter training (building on the 42.74\% zero-shot baseline).
   \item A 5--10 clip BBC/VOA broadcast evaluation set with verified transcripts and reference summaries, to measure the cascade end to end.
-  \item Comparing an Oromo-pretrained summarizer (such as AfriTeVa V2, which splits Oromo into fewer tokens) against our title-free mBART-50 adapter (11.75 ROUGE-1).
+  \item Scaling the Oromo-pretrained AfriTeVa V2 comparison to AfriTeVa V2 Large (or full fine-tuning) and adding faithfulness-constrained decoding to curb entity-prior hallucinations (14.3\%--31.2\% unsupported entities in 20).
   \item Targeted fixes for vowel length (n-best rescoring with an Oromo language model) and an ablation of the proxy language token.
 \end{enumerate}
 
 \section{Conclusion}
-A parameter-efficient Whisper and mBART-50 cascade can transcribe and summarize Afaan Oromoo on free hardware: 23.29\% test WER (26.54\% dev, vs.\ 42.74\% zero-shot MMS-1B) for speech recognition, and 19.46 ROUGE-1 for summarization when the article title is available. Our evaluation shows where these numbers come from and where they stop: gains generalize to unseen sentences, vowel length resists both decoding and more training, and the summarization score depends on the title. Retraining mBART-50 without titles cuts opening-sentence copying from 55.5\% to 20.0\% (11.75 ROUGE-1), but exposes a lack of Oromo pretraining through Lead-1-trailing ROUGE and entity-prior hallucinations. These findings set the priorities for the next stage: an Oromo-pretrained summarizer (AfriTeVa V2), a real broadcast test set, and full fine-tuning of Whisper-small.
+A parameter-efficient Whisper and mBART-50 cascade can transcribe and summarize Afaan Oromoo on free hardware: 23.29\% test WER (26.54\% dev, vs.\ 42.74\% zero-shot MMS-1B) for speech recognition, and 19.46 ROUGE-1 for summarization when the article title is available. Our evaluation shows where these numbers come from and where they stop: gains generalize to unseen sentences, vowel length resists both decoding and more training, and the summarization score depends on the title. Retraining mBART-50 without titles cuts opening-sentence copying from 55.5\% to 20.0\% (11.75 ROUGE-1), and switching to Oromo-pretrained AfriTeVa V2 Base (20) breaks the Lead-1/Lead-2 ceiling at 15.01 ROUGE-1 with 3.4\% copying. These findings set the priorities for the next stage: a real broadcast test set, faithfulness-constrained summarization, and full fine-tuning of Whisper-small.
 
 \bibliography{references}
 
