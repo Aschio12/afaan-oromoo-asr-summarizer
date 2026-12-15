@@ -45,25 +45,61 @@ def load_and_resample(
     return waveform, target_sr
 
 
+def _find_quietest_split(
+    waveform: torch.Tensor,
+    sample_rate: int,
+    target_end: int,
+    min_end: int,
+    frame_ms: int = 100,
+) -> int:
+    """Return the sample index in ``[min_end, target_end]`` with lowest RMS energy."""
+    frame_len = max(1, int(sample_rate * frame_ms / 1000))
+    if target_end - min_end <= frame_len:
+        return target_end
+    segment = waveform[min_end:target_end]
+    n_frames = segment.numel() // frame_len
+    if n_frames <= 1:
+        return target_end
+    trimmed = segment[: n_frames * frame_len].view(n_frames, frame_len)
+    rms = trimmed.pow(2).mean(dim=1).sqrt()
+    best_frame = int(torch.argmin(rms).item())
+    return min_end + best_frame * frame_len + frame_len // 2
+
+
 def chunk_waveform(
     waveform: torch.Tensor,
     sample_rate: int = TARGET_SAMPLE_RATE,
     chunk_seconds: float = MAX_CHUNK_SECONDS,
     overlap_seconds: float = 0.5,
+    snap_to_silence: bool = True,
+    search_window_seconds: float = 3.0,
 ) -> list[torch.Tensor]:
-    """Split a 1D waveform into <=30s chunks for Whisper inference."""
+    """Split a 1D waveform into <=30s chunks for Whisper inference.
+
+    When ``snap_to_silence`` is True, each cut point looks back up to
+    ``search_window_seconds`` for the lowest-energy 100 ms frame so chunks
+    avoid cutting mid-word on continuous broadcast speech.
+    """
     if waveform.ndim != 1:
         waveform = waveform.squeeze()
     chunk_samples = int(chunk_seconds * sample_rate)
     overlap_samples = int(overlap_seconds * sample_rate)
-    if waveform.numel() <= chunk_samples:
+    search_samples = int(search_window_seconds * sample_rate)
+    total = waveform.numel()
+    if total <= chunk_samples:
         return [waveform]
 
-    step = max(1, chunk_samples - overlap_samples)
     chunks: list[torch.Tensor] = []
-    for start in range(0, waveform.numel(), step):
-        end = min(start + chunk_samples, waveform.numel())
+    start = 0
+    while start < total:
+        target_end = min(start + chunk_samples, total)
+        if target_end < total and snap_to_silence and search_samples > 0:
+            min_end = max(start + chunk_samples // 2, target_end - search_samples)
+            end = _find_quietest_split(waveform, sample_rate, target_end, min_end)
+        else:
+            end = target_end
         chunks.append(waveform[start:end])
-        if end == waveform.numel():
+        if end >= total:
             break
+        start = max(start + 1, end - overlap_samples)
     return chunks

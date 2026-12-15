@@ -107,7 +107,7 @@ def render_pipeline_tab(whisper_dir: str, mbart_dir: str) -> None:
         if uploaded is not None:
             suffix = Path(uploaded.name).suffix or ".wav"
             with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-                tmp.write(uploaded.read())
+                tmp.write(uploaded.getvalue())
                 tmp_file_path = Path(tmp.name)
             audio_path = tmp_file_path
     else:
@@ -143,6 +143,20 @@ def render_pipeline_tab(whisper_dir: str, mbart_dir: str) -> None:
 
             st.markdown("### Qubee-Normalized Transcript")
             st.text_area("Transcript", value=result.transcript, height=180)
+
+            export_text = (
+                "BULLETED SUMMARY\n"
+                + "\n".join(f"- {b}" for b in result.bullets)
+                + "\n\nQUBEE-NORMALIZED TRANSCRIPT\n"
+                + result.transcript
+                + "\n"
+            )
+            st.download_button(
+                "Download Summary & Transcript (.txt)",
+                data=export_text,
+                file_name=f"{audio_path.stem}_summary.txt",
+                mime="text/plain",
+            )
 
             with st.expander("Script check & window breakdown"):
                 st.json(result.script_check)
@@ -221,6 +235,38 @@ def render_tokenizer_tab() -> None:
         st.dataframe(rows, use_container_width=True)
 
 
+def render_metrics_tab() -> None:
+    st.subheader("Project Evaluation Summary (Demo #4)")
+    st.markdown("**ASR Benchmarks (`Sagalee`)**")
+    st.dataframe(
+        [
+            {"System": "Whisper-small zero-shot (so proxy)", "Split": "dev (n=2,387)", "WER (%)": "124.00", "CER (%)": "—"},
+            {"System": "MMS-1B (orm adapter, zero-shot)", "Split": "dev (n=2,387)", "WER (%)": "42.74", "CER (%)": "9.19"},
+            {"System": "Whisper-small + LoRA continued (beam=4)", "Split": "dev (n=2,387)", "WER (%)": "26.54", "CER (%)": "5.75"},
+            {"System": "Whisper-small + LoRA continued (beam=4)", "Split": "test (n=1,178)", "WER (%)": "23.29", "CER (%)": "5.13"},
+        ],
+        use_container_width=True,
+    )
+    st.markdown("**Summarization Benchmarks (`XL-Sum Oromo test`, `n=757`)**")
+    st.dataframe(
+        [
+            {"System": "mBART-50 LoRA (08, title + article)", "ROUGE-1": 19.46, "ROUGE-L": 17.69, "Lead-Copy (%)": 12.6},
+            {"System": "mBART-50 LoRA (08, article only)", "ROUGE-1": 11.32, "ROUGE-L": 9.74, "Lead-Copy (%)": 55.5},
+            {"System": "mBART-50 LoRA (19, title-free)", "ROUGE-1": 11.75, "ROUGE-L": 10.18, "Lead-Copy (%)": 19.95},
+            {"System": "mBART-50 LoRA (19, ASR-style)", "ROUGE-1": 11.05, "ROUGE-L": 9.54, "Lead-Copy (%)": 15.32},
+        ],
+        use_container_width=True,
+    )
+    figs = [
+        ("Continued Whisper Training Curves", Path("docs/figures/asr_research/fig5_continued_training_curves.png")),
+        ("Title-Free vs. Title-Fed Summarization", Path("docs/figures/summarization/fig6_fair_comparison.png")),
+        ("Opening-Sentence Copying Reduction", Path("docs/figures/summarization/fig7_title_dependence.png")),
+    ]
+    for title, path in figs:
+        if path.exists():
+            st.image(str(path), caption=title, use_container_width=True)
+
+
 def main() -> None:
     st.set_page_config(
         page_title="Afaan Oromoo Broadcast ASR & Summarizer",
@@ -230,8 +276,8 @@ def main() -> None:
     st.caption("Group 07 — Whisper-small + LoRA -> Qubee Normalization -> mBART-50 + LoRA")
 
     whisper_dir, mbart_dir = render_sidebar()
-    tab_pipe, tab_norm, tab_tok = st.tabs(
-        ["Broadcast Pipeline", "Qubee Normalization", "Tokenizer Comparison"]
+    tab_pipe, tab_norm, tab_tok, tab_metrics = st.tabs(
+        ["Broadcast Pipeline", "Qubee Normalization", "Tokenizer Comparison", "Evaluation & Figures"]
     )
     with tab_pipe:
         render_pipeline_tab(whisper_dir, mbart_dir)
@@ -239,6 +285,8 @@ def main() -> None:
         render_normalization_tab()
     with tab_tok:
         render_tokenizer_tab()
+    with tab_metrics:
+        render_metrics_tab()
 
 
 if __name__ == "__main__":
