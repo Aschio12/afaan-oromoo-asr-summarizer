@@ -47,8 +47,8 @@ During the final presentation, the teacher requires every group to **demonstrate
   - `artifacts/tensorboard/{whisper_lora,mbart_lora,mbart_noise_aware}`; `tensorboard --logdir artifacts/tensorboard`.
 - [x] **4. Quantitative & Qualitative Evaluation:** Reported WER/CER, ROUGE/BLEU/chrF++ scores, and morphological error analysis.
   - ASR: [`ASR_RESEARCH_ANALYSIS.md`](./ASR_RESEARCH_ANALYSIS.md). Summarization: [`SUMMARIZATION_ANALYSIS.md`](./SUMMARIZATION_ANALYSIS.md) and `notebooks/16_summarizer_honest_eval/`.
-- [ ] **5. Live Application:** Fully interactive **Streamlit UI** for real-time instructor testing (upload/select broadcast audio $\rightarrow$ transcript $\rightarrow$ concise bulleted summary).
-  - **Not built, by decision.** The same audio → transcript → bulleted summary chain runs through `OromoBroadcastPipeline` in `src/pipeline.py`, demonstrated end to end in notebook 16.
+- [x] **5. Live Application:** Fully interactive **Streamlit UI** for real-time instructor testing (upload/select broadcast audio $\rightarrow$ transcript $\rightarrow$ concise bulleted summary).
+  - Implemented in [`app.py`](../app.py) (`streamlit run app.py`), wrapping `OromoBroadcastPipeline` in `src/pipeline.py` with `whisper_lora_om_continued` and `mbart_title_free_om` plus live Qubee normalization and tokenizer tabs.
 
 ---
 

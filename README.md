@@ -41,7 +41,7 @@ Broadcast Audio (.wav / .mp3)
    • Transcript, bulleted summary, script check and per-stage timings
 ```
 
-No live web app is part of this project; the pipeline is run from Python or a notebook.
+Run the interactive Streamlit dashboard with `streamlit run app.py`.
 
 ---
 
