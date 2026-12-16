@@ -63,7 +63,7 @@ def find_sample_clips() -> list[Path]:
     return clips
 
 
-def render_sidebar() -> tuple[str, str]:
+def render_sidebar() -> tuple[str, str, int, bool]:
     st.sidebar.header("Model Configuration")
     whisper_dir = st.sidebar.text_input(
         "Whisper LoRA adapter",
@@ -83,15 +83,33 @@ def render_sidebar() -> tuple[str, str]:
         help="mBART-50 satisfies the course stack; AfriTeVa V2 Base is the Oromo-pretrained research model (15.01 ROUGE-1).",
     )
     summarizer_dir = str(summarizer_choices[selected_label])
+    window_tokens = st.sidebar.slider(
+        "Window size (tokens)",
+        min_value=120,
+        max_value=400,
+        value=400,
+        step=20,
+        help="Smaller windows (e.g. 120–200) split multi-topic clips into more bullets.",
+    )
+    faithfulness_rerank = st.sidebar.checkbox(
+        "Faithfulness beam reranking (experimental)",
+        value=False,
+        help="Among 4 beam candidates, select a valid-length summary with the fewest ungrounded entities.",
+    )
     st.sidebar.divider()
     st.sidebar.markdown(
         "**Pipeline:** `16 kHz mono -> Whisper-small + LoRA (so proxy, 4-beam) "
         "-> Qubee normalizer -> Lead-anchored chunked summarization + entity guard`"
     )
-    return whisper_dir, summarizer_dir
+    return whisper_dir, summarizer_dir, window_tokens, faithfulness_rerank
 
 
-def render_pipeline_tab(whisper_dir: str, mbart_dir: str) -> None:
+def render_pipeline_tab(
+    whisper_dir: str,
+    mbart_dir: str,
+    window_tokens: int = 400,
+    faithfulness_rerank: bool = False,
+) -> None:
     st.subheader("Broadcast Audio -> Transcript & Bulleted Summary")
     sample_clips = find_sample_clips()
 
@@ -143,7 +161,11 @@ def render_pipeline_tab(whisper_dir: str, mbart_dir: str) -> None:
                 return
             with st.spinner("Running ASR and summarization..."):
                 pipe = get_pipeline(whisper_dir, mbart_dir)
-                result = pipe.run(audio_path)
+                result = pipe.run(
+                    audio_path,
+                    window_tokens=window_tokens,
+                    faithfulness_rerank=faithfulness_rerank,
+                )
 
             c1, c2, c3, c4 = st.columns(4)
             c1.metric("Audio length", f"{result.audio_seconds:.1f} s")
@@ -297,12 +319,17 @@ def main() -> None:
     st.title("Afaan Oromoo Broadcast ASR & Summarizer")
     st.caption("Group 07 — Whisper-small + LoRA -> Qubee Normalization -> mBART-50 + LoRA")
 
-    whisper_dir, mbart_dir = render_sidebar()
+    whisper_dir, mbart_dir, window_tokens, faithfulness_rerank = render_sidebar()
     tab_pipe, tab_norm, tab_tok, tab_metrics = st.tabs(
         ["Broadcast Pipeline", "Qubee Normalization", "Tokenizer Comparison", "Evaluation & Figures"]
     )
     with tab_pipe:
-        render_pipeline_tab(whisper_dir, mbart_dir)
+        render_pipeline_tab(
+            whisper_dir,
+            mbart_dir,
+            window_tokens=window_tokens,
+            faithfulness_rerank=faithfulness_rerank,
+        )
     with tab_norm:
         render_normalization_tab()
     with tab_tok:

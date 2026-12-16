@@ -22,6 +22,21 @@ PREFIX_LEN = 5
 _SENT_SPLIT = re.compile(r"(?<=[.!?])\s+")
 _STRIP = ".,:;!?\"'()[]{}"
 
+# Oromo institutional roles/titles that frequently appear as sentence-initial
+# hallucinated priors (e.g., "Ministirri...", "Pirezidaantiin..."). Ordinary
+# sentence-initial words (e.g., "Ibsi", "Tajaajilii", "Dhorka") are excluded.
+_INSTITUTIONAL_TITLE_PREFIXES = (
+    "minis",  # Ministirri / Ministeerri / Ministeera
+    "pirez",  # Pirezidaantiin / Pirezidaantii
+    "muumm",  # Muummeen / Muummee
+    "kanti",  # Kantiibaan / Kantiibaa
+    "komis",  # Komishinarri / Komishinii
+    "bulch",  # Bulchaan / Bulchiinsa
+    "hogga",  # Hogganaan / Hogganaa
+    "aanga",  # Aangawaan / Aangawoota
+    "daare",  # Daarektarri / Daarektara
+)
+
 
 def extract_entities(summary: str) -> list[str]:
     """Runs of capitalised tokens; a sentence-initial token counts only when the next token is capitalised."""
@@ -45,13 +60,17 @@ def extract_entities(summary: str) -> list[str]:
     return entities
 
 
+def _subtoken_in_source(subtok: str, src_tokens: set[str], src_prefixes: set[str]) -> bool:
+    if len(subtok) < PREFIX_LEN:
+        return subtok in src_tokens
+    return subtok[:PREFIX_LEN] in src_prefixes
+
+
 def _token_in_source(tok: str, src_tokens: set[str], src_prefixes: set[str]) -> bool:
-    tok = normalize_qubee_asr(tok)
-    if not tok:
+    parts = normalize_qubee_asr(tok).split()
+    if not parts:
         return True
-    if len(tok) < PREFIX_LEN:
-        return tok in src_tokens
-    return tok[:PREFIX_LEN] in src_prefixes
+    return all(_subtoken_in_source(p, src_tokens, src_prefixes) for p in parts)
 
 
 def unsupported_entities(source: str, summary: str) -> tuple[list[str], list[str]]:
@@ -61,6 +80,44 @@ def unsupported_entities(source: str, summary: str) -> tuple[list[str], list[str
     ents = extract_entities(summary)
     bad = [e for e in ents if not any(_token_in_source(t, src_tokens, src_prefixes) for t in e.split())]
     return ents, bad
+
+
+def ungrounded_capitalized_tokens(source: str, summary: str) -> list[str]:
+    """Return individual capitalised tokens in ``summary`` that have no 5-letter prefix match
+    in the lowercased ``source``.
+
+    Checks:
+    1. All tokens inside ``extract_entities(summary)`` (non-sentence-initial or multi-cap spans),
+       catching partially-grounded spans such as ``"Pirezidaantiin Finfinnee Itoophiyaa"``.
+    2. Sentence-initial singleton capitalised tokens only when they match a known Oromo
+       institutional role/title prefix (``_INSTITUTIONAL_TITLE_PREFIXES``), avoiding false
+       positives on ordinary sentence-initial words.
+    """
+    src_tokens = set(normalize_qubee_asr(source).split())
+    src_prefixes = {t[:PREFIX_LEN] for t in src_tokens if len(t) >= PREFIX_LEN}
+    bad: list[str] = []
+    seen: set[str] = set()
+
+    for ent in extract_entities(summary):
+        for tok in ent.split():
+            if tok not in seen and not _token_in_source(tok, src_tokens, src_prefixes):
+                seen.add(tok)
+                bad.append(tok)
+
+    for sent in _SENT_SPLIT.split(summary or ""):
+        toks = [t.strip(_STRIP) for t in sent.split() if t.strip(_STRIP)]
+        if not toks:
+            continue
+        tok0 = toks[0]
+        if not (tok0[0].isupper() and any(c.isalpha() for c in tok0) and len(tok0) > 2):
+            continue
+        norm0 = normalize_qubee_asr(tok0)
+        if any(norm0.startswith(p) for p in _INSTITUTIONAL_TITLE_PREFIXES):
+            if tok0 not in seen and not _token_in_source(tok0, src_tokens, src_prefixes):
+                seen.add(tok0)
+                bad.append(tok0)
+
+    return bad
 
 
 def entity_precision_source(sources: Sequence[str], summaries: Sequence[str]) -> dict:

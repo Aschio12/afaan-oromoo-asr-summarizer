@@ -23,7 +23,7 @@ import torch
 
 from .audio import TARGET_SAMPLE_RATE, chunk_waveform, load_and_resample
 from .normalize import normalize_qubee_asr, normalize_qubee_text, script_profile
-from .summary_metrics import entity_precision_source, unsupported_entities
+from .summary_metrics import entity_precision_source, ungrounded_capitalized_tokens, unsupported_entities
 
 WHISPER_BASE = "openai/whisper-small"
 WHISPER_LANGUAGE = "so"
@@ -158,7 +158,8 @@ def split_into_windows(
             windows.append(piece)
     if len(windows) > 1 and count_tokens(windows[-1]) < min_tokens:
         merged = windows[-2] + " " + windows[-1]
-        if count_tokens(merged) <= MBART_MAX_INPUT_TOKENS:
+        merge_cap = MBART_MAX_INPUT_TOKENS if max_tokens >= WINDOW_TOKENS else max_tokens
+        if count_tokens(merged) <= merge_cap:
             windows[-2:] = [merged]
     return windows
 
@@ -193,6 +194,49 @@ def _lead_anchor(window_one: str, max_words: int = 24) -> str:
     return " ".join(words[:max_words])
 
 
+def select_faithful_candidate(
+    source: str,
+    candidates: Sequence[str],
+    min_words: int = 4,
+    min_length_ratio: float = 0.5,
+    max_source_copy_ratio: float = 0.85,
+) -> str:
+    """Pick the most grounded beam candidate without rewarding omissions or heavy copying.
+
+    ``min_required`` is computed relative to ``candidates[0]`` (the top beam's word
+    count), not ``source`` length, so valid short summaries are never rejected simply
+    because the source transcript is long. Candidates that copy >``max_source_copy_ratio``
+    of their unique words verbatim from ``source`` are ranked behind abstractive grounded
+    candidates. Among remaining candidates, minimizes ungrounded capitalised tokens,
+    then avoids heavy copying, then maximizes grounded source overlap and beam rank.
+    """
+    if not candidates:
+        return ""
+    if len(candidates) == 1:
+        return candidates[0]
+
+    top_words = len(normalize_qubee_asr(candidates[0]).split())
+    min_required = min(top_words, min_words) if top_words < min_words else max(min_words, int(top_words * min_length_ratio))
+    src_tokens = set(normalize_qubee_asr(source).split())
+
+    scored: list[tuple[int, bool, int, int, str]] = []
+    for rank, cand in enumerate(candidates):
+        cand_norm_words = normalize_qubee_asr(cand).split()
+        if len(cand_norm_words) < min_required:
+            continue
+        unique_cand = set(cand_norm_words)
+        copy_ratio = len(unique_cand & src_tokens) / max(1, len(unique_cand))
+        is_heavy_copy = copy_ratio > max_source_copy_ratio
+        ungrounded_cnt = len(ungrounded_capitalized_tokens(source, cand))
+        grounded_overlap = len({w for w in unique_cand if len(w) >= 3} & src_tokens)
+        scored.append((ungrounded_cnt, is_heavy_copy, -grounded_overlap, rank, cand))
+
+    if not scored:
+        return candidates[0]
+    scored.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
+    return scored[0][4]
+
+
 @torch.no_grad()
 def summarize_texts(
     texts: Sequence[str],
@@ -201,25 +245,44 @@ def summarize_texts(
     batch_size: int = 8,
     max_input_tokens: int = MBART_MAX_INPUT_TOKENS,
     task_prefix: str = "",
+    faithfulness_rerank: bool = False,
 ) -> list[str]:
-    """One guarded-decoding summary per input text (supports mBART-50 and AfriTeVa V2)."""
+    """One guarded-decoding summary per input text (supports mBART-50 and AfriTeVa V2).
+
+    When ``faithfulness_rerank`` is True and ``num_beams > 1``, returns all beam
+    candidates and selects the highest-scoring beam via ``select_faithful_candidate``.
+    Disabled by default until validated on held-out evaluation sets.
+    """
     device = next(model.parameters()).device
     gen_kwargs = dict(MBART_GEN_KWARGS)
     if hasattr(tokenizer, "lang_code_to_id") and MBART_LANGUAGE in tokenizer.lang_code_to_id:
         gen_kwargs["forced_bos_token_id"] = tokenizer.lang_code_to_id[MBART_LANGUAGE]
 
+    num_beams = int(gen_kwargs.get("num_beams", 1))
+    n_ret = num_beams if (faithfulness_rerank and num_beams > 1) else 1
+    if n_ret > 1:
+        gen_kwargs["num_return_sequences"] = n_ret
+
     out: list[str] = []
     prefixed = [f"{task_prefix}{t}" if task_prefix else t for t in texts]
     for i in range(0, len(prefixed), batch_size):
+        batch_src = list(texts[i : i + batch_size])
+        batch_in = list(prefixed[i : i + batch_size])
         enc = tokenizer(
-            list(prefixed[i : i + batch_size]),
+            batch_in,
             max_length=max_input_tokens,
             truncation=True,
             padding=True,
             return_tensors="pt",
         ).to(device)
         gen = model.generate(**enc, **gen_kwargs)
-        out.extend(normalize_qubee_text(s) for s in tokenizer.batch_decode(gen, skip_special_tokens=True))
+        decoded = [normalize_qubee_text(s) for s in tokenizer.batch_decode(gen, skip_special_tokens=True)]
+        if n_ret == 1:
+            out.extend(decoded)
+        else:
+            for idx, src_text in enumerate(batch_src):
+                cands = decoded[idx * n_ret : (idx + 1) * n_ret]
+                out.append(select_faithful_candidate(src_text, cands))
     return out
 
 
@@ -231,6 +294,7 @@ def summarize_bullets_batch(
     batch_size: int = 8,
     anchor_lead_context: bool = True,
     task_prefix: str = "",
+    faithfulness_rerank: bool = False,
 ) -> list[tuple[list[str], list[str]]]:
     """Chunk-then-summarize many documents, batching windows across documents.
 
@@ -239,7 +303,11 @@ def summarize_bullets_batch(
     Returns one ``(bullets, windows)`` per document.
     """
     count = lambda t: len(tokenizer(t, add_special_tokens=True)["input_ids"])
-    per_doc = [split_into_windows([d] if isinstance(d, str) else d, count, max_tokens=max_tokens) for d in documents]
+    eff_min_tokens = min(MIN_WINDOW_TOKENS, max(1, max_tokens // 2))
+    per_doc = [
+        split_into_windows([d] if isinstance(d, str) else d, count, max_tokens=max_tokens, min_tokens=eff_min_tokens)
+        for d in documents
+    ]
     flat: list[str] = []
     for ws in per_doc:
         if anchor_lead_context and len(ws) > 1:
@@ -248,7 +316,14 @@ def summarize_bullets_batch(
             flat.extend(f"{anchor}. {w}" for w in ws[1:])
         else:
             flat.extend(ws)
-    summaries = summarize_texts(flat, tokenizer, model, batch_size=batch_size, task_prefix=task_prefix)
+    summaries = summarize_texts(
+        flat,
+        tokenizer,
+        model,
+        batch_size=batch_size,
+        task_prefix=task_prefix,
+        faithfulness_rerank=faithfulness_rerank,
+    )
     out, i = [], 0
     for ws in per_doc:
         out.append((dedupe_bullets([_tidy_bullet(s) for s in summaries[i : i + len(ws)]]), ws))
@@ -264,6 +339,7 @@ def summarize_bullets(
     batch_size: int = 8,
     anchor_lead_context: bool = True,
     task_prefix: str = "",
+    faithfulness_rerank: bool = False,
 ) -> tuple[list[str], list[str]]:
     """Chunk-then-summarize one document. Returns ``(bullets, windows)``; one bullet per window after de-duplication."""
     return summarize_bullets_batch(
@@ -274,6 +350,7 @@ def summarize_bullets(
         batch_size=batch_size,
         anchor_lead_context=anchor_lead_context,
         task_prefix=task_prefix,
+        faithfulness_rerank=faithfulness_rerank,
     )[0]
 
 
@@ -315,17 +392,28 @@ class OromoBroadcastPipeline:
         self.w_processor, self.w_model = load_whisper(whisper_adapter, self.device)
         self.m_tokenizer, self.m_model = load_summarizer(adapter, self.device)
 
-    def run(self, audio_path: str | Path) -> PipelineResult:
+    def run(
+        self,
+        audio_path: str | Path,
+        window_tokens: int = WINDOW_TOKENS,
+        faithfulness_rerank: bool = False,
+    ) -> PipelineResult:
         t0 = time.time()
         waveform, sr = load_and_resample(audio_path)
         audio_segments = chunk_waveform(waveform, sr)
         t1 = time.time()
         texts = transcribe_segments(audio_segments, self.w_processor, self.w_model)
         t2 = time.time()
-        bullets, windows = summarize_bullets(texts, self.m_tokenizer, self.m_model)
+        bullets, windows = summarize_bullets(
+            texts,
+            self.m_tokenizer,
+            self.m_model,
+            max_tokens=window_tokens,
+            faithfulness_rerank=faithfulness_rerank,
+        )
         t3 = time.time()
         transcript = " ".join(t for t in texts if t)
-        flagged = [unsupported_entities(transcript, b)[1] for b in bullets]
+        flagged = [ungrounded_capitalized_tokens(transcript, b) for b in bullets]
         audit = entity_precision_source([transcript], [" ".join(bullets)]) if bullets else {}
         return PipelineResult(
             segments=texts,

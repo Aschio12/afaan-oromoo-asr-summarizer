@@ -1,0 +1,296 @@
+"""Unit and integration tests for entity grounding, beam reranking, and windowing."""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import torch
+
+from src.pipeline import (
+    WHISPER_GEN_KWARGS,
+    OromoBroadcastPipeline,
+    select_faithful_candidate,
+    split_into_windows,
+    summarize_bullets,
+    summarize_texts,
+)
+from src.summary_metrics import ungrounded_capitalized_tokens, unsupported_entities
+
+LIVE_TRANSCRIPT = (
+    "finfinnee keessatti duroonii qabaattee ammaa folkeewaa dhuqqa jelfama haara baay'ee "
+    "duroonii obalaaliiftee mootummaan kuffisee bakka ati jirtu qoratee too'atamuu danda'e "
+    "tajaajilii odeeffannoo nageen biyyaalessaa ibsi kalee baasanii yeroo murtoofneefii "
+    "duroonifi waantota akka duroonii balaalisuun dhorka ta'uu labsi hayyamni duroonii "
+    "balaalisuu kamuu yeroo ofii hin kennamuu jedhibsi baayi kunin sababa dhorka kanaan "
+    "maalaa ta'ee addin baas rimsijii ammoo ibsi kuni kabaa'ee lolli humnootti sippileefii "
+    "fi mootummaa federaalaa gidduutti deebi'ee erga eegalee torbaan tokkoon ta'uuf kan"
+)
+
+MBART_FAILURE_SUMMARY = (
+    "Pirezidaantiin Finfinnee Itoophiyaa (PhD) tajaajilii odeeffannoo nageen "
+    "biyyaalessaa ibsi kalee baasanii yeroo murtoofneefii duroonifi waantota."
+)
+
+AFRITEVA_FAILURE_SUMMARY = (
+    "Ministirri odeeffannoo Nageen Biyyaalessaa Itoophiyaa ibsa kalee baasanii "
+    "yeroo murtoofneefi waantota duroonii balaalisuun dhorka ta'uu beeksise."
+)
+
+
+class _DummyBatch(dict):
+    def __getattr__(self, name):
+        try:
+            return self[name]
+        except KeyError as exc:
+            raise AttributeError(name) from exc
+
+    def to(self, device):
+        return self
+
+
+class _DummyTokenizer:
+    def __init__(self):
+        self.lang_code_to_id = {"sw_KE": 250044}
+
+    def __call__(self, texts, add_special_tokens=True, **kwargs):
+        if isinstance(texts, str):
+            return {"input_ids": texts.split()}
+        return _DummyBatch({"input_ids": torch.ones((len(texts), 8), dtype=torch.long)})
+
+    def batch_decode(self, gen_ids, skip_special_tokens=True):
+        return list(gen_ids)
+
+
+class _DummySeq2SeqModel:
+    def __init__(self, beam_outputs: list[str]):
+        self.beam_outputs = beam_outputs
+        self.last_gen_kwargs: dict = {}
+        self._param = torch.nn.Parameter(torch.zeros(1))
+
+    def parameters(self):
+        return iter([self._param])
+
+    def generate(self, **kwargs):
+        self.last_gen_kwargs = {k: v for k, v in kwargs.items() if k != "input_features"}
+        n_ret = int(kwargs.get("num_return_sequences", 1))
+        batch_n = kwargs["input_ids"].shape[0]
+        cands = self.beam_outputs[:n_ret]
+        return cands * batch_n
+
+
+class _DummyWhisperProcessor:
+    class _Feat:
+        def __call__(self, batch, sampling_rate=16000, return_tensors="pt"):
+            return _DummyBatch({"input_features": torch.zeros((len(batch), 80, 10))})
+
+    class _Tok:
+        def batch_decode(self, gen_ids, skip_special_tokens=True):
+            return [LIVE_TRANSCRIPT] * len(gen_ids)
+
+    def __init__(self):
+        self.feature_extractor = self._Feat()
+        self.tokenizer = self._Tok()
+
+
+class _DummyWhisperModel:
+    def __init__(self):
+        self._param = torch.nn.Parameter(torch.zeros(1))
+
+    def parameters(self):
+        return iter([self._param])
+
+    def generate(self, **kwargs):
+        return ["dummy"] * kwargs["input_features"].shape[0]
+
+
+class TestEntityGrounding(unittest.TestCase):
+    def test_existing_failure_examples_regression(self):
+        # Baseline span-level check misses partially grounded entities in both examples
+        self.assertEqual(unsupported_entities(LIVE_TRANSCRIPT, MBART_FAILURE_SUMMARY)[1], [])
+        self.assertEqual(unsupported_entities(LIVE_TRANSCRIPT, AFRITEVA_FAILURE_SUMMARY)[1], [])
+
+        # Token-level check catches the hallucinated tokens despite lowercased ASR source,
+        # including sentence-initial institutional role/title "Ministirri".
+        self.assertEqual(
+            ungrounded_capitalized_tokens(LIVE_TRANSCRIPT, MBART_FAILURE_SUMMARY),
+            ["Pirezidaantiin", "Itoophiyaa", "PhD"],
+        )
+        self.assertEqual(
+            ungrounded_capitalized_tokens(LIVE_TRANSCRIPT, AFRITEVA_FAILURE_SUMMARY),
+            ["Itoophiyaa", "Ministirri"],
+        )
+
+    def test_unsupported_oromo_institutional_titles_and_ordinary_sentence_starts(self):
+        source = "tajaajilii odeeffannoo nageen biyyaalessaa ibsa kalee baase"
+        # Unsupported sentence-initial institutional titles are caught
+        self.assertEqual(ungrounded_capitalized_tokens(source, "Kantiibaan magaalaa ibsa baase."), ["Kantiibaan"])
+        self.assertEqual(ungrounded_capitalized_tokens(source, "Komishinarri poolisii ibsa baase."), ["Komishinarri"])
+        self.assertEqual(ungrounded_capitalized_tokens(source, "Bulchaan naannoo ibsa baase."), ["Bulchaan"])
+        # Supported institutional title is NOT flagged
+        self.assertEqual(
+            ungrounded_capitalized_tokens("ministirri barnootaa ibsa baase", "Ministirri barnootaa ibsa baase."),
+            [],
+        )
+        # Ordinary sentence-initial words are NOT flagged as hallucinated entities
+        self.assertEqual(
+            ungrounded_capitalized_tokens(source, "Ibsi kalee bahe dhorka ta'uu beeksise."),
+            [],
+        )
+        self.assertEqual(
+            ungrounded_capitalized_tokens(source, "Tajaajilii odeeffannoo ibsa baase."),
+            [],
+        )
+
+    def test_hudhaa_and_prefix_normalization_consistency(self):
+        source = "tajaajilii finfinnee keessatti ta’uu dandaʼa"
+        # Different hudhaa characters and case suffixes share >=5-char prefix
+        summary = "Tajaajilii Finfinnee’tti Taʼuu Danda'an."
+        self.assertEqual(ungrounded_capitalized_tokens(source, summary), [])
+
+    def test_short_tokens_require_exact_match_and_hyphen_splitting(self):
+        source = "ibsi bbc oromoo bahe"
+        self.assertEqual(ungrounded_capitalized_tokens(source, "Ibsi BBC Oromoo bahe."), [])
+        self.assertEqual(ungrounded_capitalized_tokens(source, "Ibsi BBC-Itoophiyaa bahe."), ["BBC-Itoophiyaa"])
+
+
+class TestBeamReranking(unittest.TestCase):
+    def test_rerank_disabled_by_default(self):
+        tok = _DummyTokenizer()
+        cands = [
+            MBART_FAILURE_SUMMARY,
+            "Dhorka.",
+            "Tajaajilii odeeffannoo nageen biyyaalessaa ibsi kalee baasanii dhorka ta'uu beeksise.",
+        ]
+        model = _DummySeq2SeqModel(cands)
+        out = summarize_texts([LIVE_TRANSCRIPT], tok, model)
+        self.assertNotIn("num_return_sequences", model.last_gen_kwargs)
+        self.assertEqual(out[0], MBART_FAILURE_SUMMARY)
+
+    def test_rerank_enabled_rejects_short_omission_stub(self):
+        cands = [
+            MBART_FAILURE_SUMMARY,
+            "Dhorka.",
+            "Ibsa.",
+            "Tajaajilii odeeffannoo nageen biyyaalessaa ibsi kalee baasanii dhorka ta'uu beeksise.",
+        ]
+        chosen = select_faithful_candidate(LIVE_TRANSCRIPT, cands)
+        self.assertEqual(
+            chosen,
+            "Tajaajilii odeeffannoo nageen biyyaalessaa ibsi kalee baasanii dhorka ta'uu beeksise.",
+        )
+
+    def test_rerank_tie_breaker_prefers_higher_source_overlap(self):
+        cands = [
+            "Ibsi kalee baasanii dhorka ta'uu.",
+            "Tajaajilii odeeffannoo nageen biyyaalessaa ibsi kalee baasanii yeroo murtoofneefii dhorka ta'uu beeksise.",
+        ]
+        chosen = select_faithful_candidate(LIVE_TRANSCRIPT, cands)
+        self.assertEqual(chosen, cands[1])
+
+    def test_rerank_does_not_reject_valid_short_summary_on_long_source(self):
+        long_source = " ".join([LIVE_TRANSCRIPT] * 6)  # ~444 words
+        valid_short = "Tajaajilii odeeffannoo nageen biyyaalessaa ibsa baase."  # 7 words
+        cands = [
+            "Pirezidaantiin Finfinnee Itoophiyaa (PhD) ibsa kalee baasee dhorka ta'uu labsi.",  # 11 words, hallucinated
+            valid_short,
+        ]
+        chosen = select_faithful_candidate(long_source, cands)
+        self.assertEqual(chosen, valid_short)
+
+    def test_rerank_penalizes_heavy_verbatim_source_copy(self):
+        # Candidate 0 copies 100% of its words verbatim from the source opening;
+        # Candidate 1 is abstractive (uses "beeksise" / "dhaabbanni") and grounded.
+        verbatim_copy = "finfinnee keessatti duroonii qabaattee ammaa folkeewaa dhuqqa jelfama haara baay'ee"
+        abstractive = "Tajaajilii odeeffannoo nageen biyyaalessaa ibsa baaseen duroonii dhorkamuu beeksise."
+        chosen = select_faithful_candidate(LIVE_TRANSCRIPT, [verbatim_copy, abstractive])
+        self.assertEqual(chosen, abstractive)
+
+
+class TestWindowingAndPipelineIntegration(unittest.TestCase):
+    def test_windowing_is_independent_of_whisper_decoding(self):
+        whisper_before = dict(WHISPER_GEN_KWARGS)
+        count = lambda t: len(t.split())
+        windows_400 = split_into_windows([LIVE_TRANSCRIPT], count, max_tokens=400, min_tokens=10)
+        windows_40 = split_into_windows([LIVE_TRANSCRIPT], count, max_tokens=40, min_tokens=10)
+        self.assertEqual(len(windows_400), 1)
+        self.assertGreater(len(windows_40), 1)
+        self.assertEqual(WHISPER_GEN_KWARGS, whisper_before)
+
+    def test_controlled_two_topic_short_vs_long_broadcast_windowing(self):
+        # 1. Short 74-token two-topic clip stays in 1 window even at the minimum 120-token slider:
+        #    a 1-sentence summarizer therefore sees both topics in one window.
+        count = lambda t: len(t.split())
+        self.assertEqual(len(split_into_windows([LIVE_TRANSCRIPT], count, max_tokens=120, min_tokens=60)), 1)
+
+        # 2. Longer multi-segment broadcast (~280 words across 2 distinct topics):
+        topic_a_seg = " ".join(["finfinnee keessatti tajaajilii odeeffannoo duroonii dhorke"] * 20)  # 140 words
+        topic_b_seg = " ".join(["mootummaan federaalaa fi loltoonni waliigaltee nageenyaa mallatteessan"] * 20)  # 140 words
+
+        class _TopicAwareModel:
+            def __init__(self):
+                self._p = torch.nn.Parameter(torch.zeros(1))
+
+            def parameters(self):
+                return iter([self._p])
+
+            def generate(self, **kwargs):
+                # Simulates a 1-sentence XL-Sum summarizer that captures the opening topic of each window
+                n = kwargs["input_ids"].shape[0]
+                if n == 1:
+                    return ["Tajaajilii odeeffannoo Finfinnee keessatti duroonii dhorke."]
+                return [
+                    "Tajaajilii odeeffannoo Finfinnee keessatti duroonii dhorke.",
+                    "Mootummaan federaalaa waliigaltee nageenyaa mallatteesse.",
+                ]
+
+        tok = _DummyTokenizer()
+        model = _TopicAwareModel()
+        bullets_400, win_400 = summarize_bullets([topic_a_seg, topic_b_seg], tok, model, max_tokens=400)
+        bullets_160, win_160 = summarize_bullets([topic_a_seg, topic_b_seg], tok, model, max_tokens=160)
+
+        self.assertEqual(len(win_400), 1)
+        self.assertEqual(len(bullets_400), 1)
+        self.assertEqual(len(win_160), 2)
+        self.assertEqual(len(bullets_160), 2)
+        self.assertIn("duroonii", bullets_160[0].lower())
+        self.assertIn("nageenyaa", bullets_160[1].lower())
+
+    def test_pipeline_integration_baseline_vs_modified(self):
+        cands = [
+            MBART_FAILURE_SUMMARY,
+            "Dhorka.",
+            "Tajaajilii odeeffannoo nageen biyyaalessaa ibsi kalee baasanii yeroo murtoofneefii dhorka ta'uu beeksise.",
+            "Lolli mootummaa federaalaa gidduutti deebi'ee eegale.",
+        ]
+        tok = _DummyTokenizer()
+        seq_model = _DummySeq2SeqModel(cands)
+        w_proc, w_model = _DummyWhisperProcessor(), _DummyWhisperModel()
+
+        with tempfile.NamedTemporaryFile(suffix=".wav") as tmp:
+            import soundfile as sf
+
+            sf.write(tmp.name, torch.zeros(16000).numpy(), 16000)
+            with (
+                patch("src.pipeline.load_whisper", return_value=(w_proc, w_model)),
+                patch("src.pipeline.load_summarizer", return_value=(tok, seq_model)),
+            ):
+                pipe = OromoBroadcastPipeline("w_dir", summarizer_adapter="m_dir", device="cpu")
+                baseline = pipe.run(tmp.name)
+                modified = pipe.run(tmp.name, window_tokens=40, faithfulness_rerank=True)
+
+        # Baseline: rerank off, 1 window, catches ungrounded tokens in flagged_entities
+        self.assertEqual(len(baseline.windows), 1)
+        self.assertEqual(baseline.bullets[0], MBART_FAILURE_SUMMARY)
+        self.assertEqual(baseline.flagged_entities[0], ["Pirezidaantiin", "Itoophiyaa", "PhD"])
+
+        # Modified: rerank on + smaller windowing -> multiple windows, faithful bullet selected
+        self.assertGreater(len(modified.windows), 1)
+        self.assertEqual(modified.flagged_entities[0], [])
+        self.assertIn("Tajaajilii odeeffannoo", modified.bullets[0])
+
+
+if __name__ == "__main__":
+    unittest.main()
