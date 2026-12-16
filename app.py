@@ -95,16 +95,27 @@ def render_pipeline_tab(whisper_dir: str, mbart_dir: str) -> None:
     st.subheader("Broadcast Audio -> Transcript & Bulleted Summary")
     sample_clips = find_sample_clips()
 
+    source_options = ["Record with microphone", "Upload audio file"]
+    if sample_clips:
+        source_options.append("Select sample clip")
+
     input_mode = st.radio(
         "Audio source",
-        options=["Upload audio file", "Select sample clip"] if sample_clips else ["Upload audio file"],
+        options=source_options,
         horizontal=True,
     )
 
     audio_path: Path | None = None
     tmp_file_path: Path | None = None
 
-    if input_mode == "Upload audio file":
+    if input_mode == "Record with microphone":
+        recorded = st.audio_input("Speak in Afaan Oromoo (click mic to record)")
+        if recorded is not None:
+            with tempfile.NamedTemporaryFile(delete=False, suffix=".wav") as tmp:
+                tmp.write(recorded.getvalue())
+                tmp_file_path = Path(tmp.name)
+            audio_path = tmp_file_path
+    elif input_mode == "Upload audio file":
         uploaded = st.file_uploader(
             "Upload Afaan Oromoo broadcast audio (.wav, .mp3, .flac, .ogg, .m4a)",
             type=["wav", "mp3", "flac", "ogg", "m4a"],
@@ -124,7 +135,8 @@ def render_pipeline_tab(whisper_dir: str, mbart_dir: str) -> None:
         audio_path = selected
 
     if audio_path is not None:
-        st.audio(str(audio_path))
+        if input_mode != "Record with microphone":
+            st.audio(str(audio_path))
         if st.button("Transcribe & Summarize", type="primary"):
             if not Path(whisper_dir).exists() or not Path(mbart_dir).exists():
                 st.error("Adapter directory not found. Check the paths in the sidebar.")
