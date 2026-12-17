@@ -1,0 +1,42 @@
+[
+  {
+    "config": "rerank_entity_guard",
+    "n_docs": 200,
+    "window_tokens": 180,
+    "total_s": 262.16,
+    "s_per_doc": 1.311,
+    "repeat_3gram_pct": 88.5,
+    "rouge1": 12.97,
+    "rouge2": 4.05,
+    "rougeL": 10.62,
+    "entity_precision_source_pct": 92.62,
+    "entities_total": 1585,
+    "entities_unsupported": 117,
+    "pct_summaries_with_entities": 100.0,
+    "pct_summaries_with_unsupported_entity": 29.5,
+    "person_title_prior_hits": 459,
+    "pct_summaries_with_person_title_prior": 82.0,
+    "ungrounded_cap_tokens_total": 722,
+    "pct_summaries_with_ungrounded_cap_token": 87.5
+  },
+  {
+    "config": "rerank_entity_guard_suppressed",
+    "n_docs": 200,
+    "window_tokens": 180,
+    "total_s": 270.62,
+    "s_per_doc": 1.353,
+    "repeat_3gram_pct": 84.0,
+    "rouge1": 13.3,
+    "rouge2": 4.05,
+    "rougeL": 10.91,
+    "entity_precision_source_pct": 97.58,
+    "entities_total": 1405,
+    "entities_unsupported": 34,
+    "pct_summaries_with_entities": 98.5,
+    "pct_summaries_with_unsupported_entity": 14.0,
+    "person_title_prior_hits": 32,
+    "pct_summaries_with_person_title_prior": 11.5,
+    "ungrounded_cap_tokens_total": 360,
+    "pct_summaries_with_ungrounded_cap_token": 60.5
+  }
+]

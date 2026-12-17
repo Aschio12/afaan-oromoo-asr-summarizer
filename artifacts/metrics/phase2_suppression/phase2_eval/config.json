@@ -1,0 +1,182 @@
+{
+  "adapter_dir": "artifacts/models/afriteva_title_free_om",
+  "data_path": "artifacts/data/phase1_diverse/xlsum_oromo_validation.jsonl",
+  "n_docs": 200,
+  "window_tokens": 180,
+  "batch_size": 8,
+  "mbart_gen_kwargs": {
+    "num_beams": 4,
+    "no_repeat_ngram_size": 3,
+    "repetition_penalty": 1.2,
+    "max_new_tokens": 96
+  },
+  "prior_phrase_families": [
+    {
+      "stems": [
+        "minis"
+      ],
+      "forms": [
+        "Ministirri",
+        "Ministirrii",
+        "Ministeerri",
+        "Ministeera",
+        "Ministira",
+        "Ministeer",
+        "Ministir"
+      ]
+    },
+    {
+      "stems": [
+        "pirez",
+        "piree"
+      ],
+      "forms": [
+        "Pirezidaantiin",
+        "Pirezidaantii",
+        "Pirezidantiin",
+        "Pirezidantii",
+        "Pireezidaantiin",
+        "Pireezidaantii",
+        "Pireezidantiin",
+        "Pireezidantii",
+        "Pirezidaant"
+      ]
+    },
+    {
+      "stems": [
+        "muumm",
+        "mumme"
+      ],
+      "forms": [
+        "Muummee",
+        "Muummeen",
+        "Mummee",
+        "Mummen"
+      ]
+    },
+    {
+      "stems": [
+        "kanti"
+      ],
+      "forms": [
+        "Kantiibaan",
+        "Kantiibaa",
+        "Kantiiban"
+      ]
+    },
+    {
+      "stems": [
+        "komis"
+      ],
+      "forms": [
+        "Komishinarri",
+        "Komishinii",
+        "Komishiniin",
+        "Komishinara"
+      ]
+    },
+    {
+      "stems": [
+        "bulch"
+      ],
+      "forms": [
+        "Bulchaan",
+        "Bulchiinsa",
+        "Bulchiinsi",
+        "Bulchiinsaa"
+      ]
+    },
+    {
+      "stems": [
+        "hogga",
+        "hoogg"
+      ],
+      "forms": [
+        "Hogganaan",
+        "Hogganaa",
+        "Hoogganaan",
+        "Hoogganaa"
+      ]
+    },
+    {
+      "stems": [
+        "aanga"
+      ],
+      "forms": [
+        "Aangawaan",
+        "Aangawoota",
+        "Aangawoonni"
+      ]
+    },
+    {
+      "stems": [
+        "daare"
+      ],
+      "forms": [
+        "Daarektarri",
+        "Daarektara",
+        "Daarektar"
+      ]
+    },
+    {
+      "stems": [
+        "abiy",
+        "abiyy"
+      ],
+      "forms": [
+        "Abiy",
+        "Abiyyi",
+        "Abiyyin",
+        "Abiyyiin"
+      ]
+    },
+    {
+      "stems": [
+        "ahima",
+        "ahmad",
+        "ahmed"
+      ],
+      "forms": [
+        "Ahimad",
+        "Ahmad",
+        "Ahmed"
+      ]
+    },
+    {
+      "stems": [
+        "doona",
+        "donal"
+      ],
+      "forms": [
+        "Doonaald",
+        "Donald"
+      ]
+    },
+    {
+      "stems": [
+        "tiraa",
+        "trump"
+      ],
+      "forms": [
+        "Tiraamp",
+        "Tiraampi",
+        "Tiraampii",
+        "Trump"
+      ]
+    }
+  ],
+  "configs": {
+    "rerank_entity_guard": {
+      "faithfulness_rerank": true,
+      "entity_guard": true,
+      "source_entity_suppression": false,
+      "diverse_beams": false
+    },
+    "rerank_entity_guard_suppressed": {
+      "faithfulness_rerank": true,
+      "entity_guard": true,
+      "source_entity_suppression": true,
+      "diverse_beams": false
+    }
+  }
+}
