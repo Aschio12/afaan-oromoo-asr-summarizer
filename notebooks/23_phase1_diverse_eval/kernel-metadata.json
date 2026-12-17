@@ -1,0 +1,15 @@
+{
+  "id": "bemnetmussa/afaan-oromoo-phase1-diverse-eval",
+  "title": "afaan-oromoo-phase1-diverse-eval",
+  "code_file": "23_phase1_diverse_eval.ipynb",
+  "language": "python",
+  "kernel_type": "notebook",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_tpu": false,
+  "enable_internet": true,
+  "dataset_sources": [],
+  "competition_sources": [],
+  "kernel_sources": [],
+  "model_sources": []
+}

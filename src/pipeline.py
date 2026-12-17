@@ -39,6 +39,11 @@ MBART_BASE = "facebook/mbart-large-50-many-to-many-mmt"
 AFRITEVA_BASE = "castorini/afriteva_v2_base"
 MBART_LANGUAGE = "sw_KE"
 MBART_MAX_INPUT_TOKENS = 512
+
+# Audited and pinned Hugging Face group-beam-search custom_generate revision
+# (transformers-community/group-beam-search @ 2feaa48c7b74a921ee82201feebea7d5d5e72391).
+DIVERSE_BEAM_CUSTOM_GENERATE = "transformers-community/group-beam-search"
+DIVERSE_BEAM_REVISION = "2feaa48c7b74a921ee82201feebea7d5d5e72391"
 MBART_GEN_KWARGS = {
     "num_beams": 4,
     "no_repeat_ngram_size": 3,
@@ -246,20 +251,39 @@ def select_faithful_candidate(
     return scored[0][5]
 
 
-def _generate_with_diverse_fallback(model, enc, gen_kwargs: dict):
-    """Run ``model.generate`` with safe fallback if diverse beam kwargs are unsupported."""
+def _resolve_diverse_generate_fn(model, allow_remote: bool = False):
+    """Load the pinned ``group-beam-search`` custom generate callable when supported."""
+    if not allow_remote or not hasattr(model, "load_custom_generate"):
+        return None
+    return model.load_custom_generate(
+        DIVERSE_BEAM_CUSTOM_GENERATE,
+        trust_remote_code=True,
+        revision=DIVERSE_BEAM_REVISION,
+    )
+
+
+def _generate_with_diverse_fallback(model, enc, gen_kwargs: dict, strict_diverse: bool = False):
+    """Run ``model.generate`` with optional strict enforcement or fallback for diverse beams."""
     try:
         return model.generate(**enc, **gen_kwargs)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OSError) as exc:
         if "num_beam_groups" not in gen_kwargs:
             raise
+        if strict_diverse:
+            raise RuntimeError(
+                f"Strict diverse beam search failed ({exc}); refusing silent fallback to standard beam search."
+            ) from exc
         warnings.warn(
             f"Diverse beam search unsupported by installed transformers/model ({exc}); "
             "falling back to standard beam search.",
             RuntimeWarning,
             stacklevel=2,
         )
-        fallback_kwargs = {k: v for k, v in gen_kwargs.items() if k not in ("num_beam_groups", "diversity_penalty")}
+        fallback_kwargs = {
+            k: v
+            for k, v in gen_kwargs.items()
+            if k not in ("num_beam_groups", "diversity_penalty", "custom_generate")
+        }
         return model.generate(**enc, **fallback_kwargs)
 
 
@@ -275,14 +299,18 @@ def summarize_texts(
     entity_guard: bool = False,
     diverse_beams: bool = False,
     diversity_penalty: float = 0.5,
+    trust_diverse_remote_code: bool = False,
+    strict_diverse: bool = False,
 ) -> list[str]:
     """One guarded-decoding summary per input text (supports mBART-50 and AfriTeVa V2).
 
     When ``faithfulness_rerank`` or ``entity_guard`` is True and ``num_beams > 1``,
     returns all beam candidates and selects the highest-scoring beam via
     ``select_faithful_candidate``. When ``diverse_beams`` is True, enables group beam
-    search (``num_beam_groups=num_beams``, ``diversity_penalty``) with automatic fallback.
-    All experimental flags default to False.
+    search (``num_beam_groups=num_beams``, ``diversity_penalty``); pass
+    ``trust_diverse_remote_code=True`` to use the pinned ``group-beam-search``
+    implementation on transformers >=4.50, and ``strict_diverse=True`` to forbid
+    silent fallback to standard beam search. All experimental flags default to False.
     """
     device = next(model.parameters()).device
     gen_kwargs = dict(MBART_GEN_KWARGS)
@@ -293,6 +321,11 @@ def summarize_texts(
     if diverse_beams and num_beams > 1:
         gen_kwargs["num_beam_groups"] = num_beams
         gen_kwargs["diversity_penalty"] = diversity_penalty
+        custom_fn = _resolve_diverse_generate_fn(model, allow_remote=trust_diverse_remote_code)
+        if custom_fn is not None:
+            gen_kwargs["custom_generate"] = custom_fn
+        elif strict_diverse and hasattr(model, "load_custom_generate") and not trust_diverse_remote_code:
+            raise RuntimeError("strict_diverse=True requires trust_diverse_remote_code=True on this transformers version.")
 
     n_ret = num_beams if ((faithfulness_rerank or entity_guard) and num_beams > 1) else 1
     if n_ret > 1:
@@ -310,7 +343,7 @@ def summarize_texts(
             padding=True,
             return_tensors="pt",
         ).to(device)
-        gen = _generate_with_diverse_fallback(model, enc, gen_kwargs)
+        gen = _generate_with_diverse_fallback(model, enc, gen_kwargs, strict_diverse=strict_diverse)
         decoded = [normalize_qubee_text(s) for s in tokenizer.batch_decode(gen, skip_special_tokens=True)]
         if n_ret == 1:
             out.extend(decoded)
@@ -333,6 +366,8 @@ def summarize_bullets_batch(
     entity_guard: bool = False,
     diverse_beams: bool = False,
     diversity_penalty: float = 0.5,
+    trust_diverse_remote_code: bool = False,
+    strict_diverse: bool = False,
 ) -> list[tuple[list[str], list[str]]]:
     """Chunk-then-summarize many documents, batching windows across documents.
 
@@ -364,6 +399,8 @@ def summarize_bullets_batch(
         entity_guard=entity_guard,
         diverse_beams=diverse_beams,
         diversity_penalty=diversity_penalty,
+        trust_diverse_remote_code=trust_diverse_remote_code,
+        strict_diverse=strict_diverse,
     )
     out, i = [], 0
     for ws in per_doc:
@@ -384,6 +421,8 @@ def summarize_bullets(
     entity_guard: bool = False,
     diverse_beams: bool = False,
     diversity_penalty: float = 0.5,
+    trust_diverse_remote_code: bool = False,
+    strict_diverse: bool = False,
 ) -> tuple[list[str], list[str]]:
     """Chunk-then-summarize one document. Returns ``(bullets, windows)``; one bullet per window after de-duplication."""
     return summarize_bullets_batch(
@@ -398,6 +437,8 @@ def summarize_bullets(
         entity_guard=entity_guard,
         diverse_beams=diverse_beams,
         diversity_penalty=diversity_penalty,
+        trust_diverse_remote_code=trust_diverse_remote_code,
+        strict_diverse=strict_diverse,
     )[0]
 
 

@@ -281,6 +281,36 @@ class TestBeamReranking(unittest.TestCase):
         self.assertNotIn("num_beam_groups", strict_model.last_gen_kwargs)
         self.assertEqual(out_fb[0], cands[1])
 
+        # strict_diverse=True forbids silent fallback
+        with self.assertRaises(RuntimeError):
+            summarize_texts([LIVE_TRANSCRIPT], tok, strict_model, entity_guard=True, diverse_beams=True, strict_diverse=True)
+
+        # trust_diverse_remote_code=True loads pinned custom_generate revision
+        class _RemoteDiverseModel(_DummySeq2SeqModel):
+            def __init__(self, cands):
+                super().__init__(cands)
+                self.loaded_args = None
+
+            def load_custom_generate(self, repo, trust_remote_code=False, revision=None):
+                self.loaded_args = (repo, trust_remote_code, revision)
+                return lambda **kw: "custom_fn"
+
+        remote_model = _RemoteDiverseModel(cands)
+        out_remote = summarize_texts(
+            [LIVE_TRANSCRIPT],
+            tok,
+            remote_model,
+            entity_guard=True,
+            diverse_beams=True,
+            trust_diverse_remote_code=True,
+            strict_diverse=True,
+        )
+        self.assertIsNotNone(remote_model.loaded_args)
+        self.assertEqual(remote_model.loaded_args[1], True)
+        self.assertEqual(len(remote_model.loaded_args[2]), 40)
+        self.assertTrue(callable(remote_model.last_gen_kwargs.get("custom_generate")))
+        self.assertEqual(out_remote[0], cands[1])
+
 
 class TestWindowingAndPipelineIntegration(unittest.TestCase):
     def test_windowing_is_independent_of_whisper_decoding(self):
