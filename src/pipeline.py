@@ -25,6 +25,8 @@ import torch
 from .audio import TARGET_SAMPLE_RATE, chunk_waveform, load_and_resample
 from .normalize import normalize_qubee_asr, normalize_qubee_text, script_profile
 from .summary_metrics import (
+    PREFIX_LEN,
+    _subtoken_in_source,
     entity_precision_source,
     ungrounded_capitalized_tokens,
     ungrounded_person_title_priors,
@@ -251,6 +253,226 @@ def select_faithful_candidate(
     return scored[0][5]
 
 
+# Each entry: (supported_stem_prefixes, surface_forms)
+# Any normalized 5-letter prefix (or exact token for <5-char stems like "abiy")
+# present in the source unlocks the entire morphological/spelling family.
+# Contextual abbreviation: "mm abiy" / "mm abiyy" in source unlocks Ministirri/Muummee.
+PRIOR_PHRASE_FAMILIES: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
+    (
+        ("minis",),
+        (
+            "Ministirri",
+            "Ministirrii",
+            "Ministeerri",
+            "Ministeera",
+            "Ministira",
+            "Ministeer",
+            "Ministir",
+        ),
+    ),
+    (
+        ("pirez", "piree"),
+        (
+            "Pirezidaantiin",
+            "Pirezidaantii",
+            "Pirezidantiin",
+            "Pirezidantii",
+            "Pireezidaantiin",
+            "Pireezidaantii",
+            "Pireezidantiin",
+            "Pireezidantii",
+            "Pirezidaant",
+        ),
+    ),
+    (
+        ("muumm", "mumme"),
+        ("Muummee", "Muummeen", "Mummee", "Mummen"),
+    ),
+    (
+        ("kanti",),
+        ("Kantiibaan", "Kantiibaa", "Kantiiban"),
+    ),
+    (
+        ("komis",),
+        ("Komishinarri", "Komishinii", "Komishiniin", "Komishinara"),
+    ),
+    (
+        ("bulch",),
+        ("Bulchaan", "Bulchiinsa", "Bulchiinsi", "Bulchiinsaa"),
+    ),
+    (
+        ("hogga", "hoogg"),
+        ("Hogganaan", "Hogganaa", "Hoogganaan", "Hoogganaa"),
+    ),
+    (
+        ("aanga",),
+        ("Aangawaan", "Aangawoota", "Aangawoonni"),
+    ),
+    (
+        ("daare",),
+        ("Daarektarri", "Daarektara", "Daarektar"),
+    ),
+    (
+        ("abiy", "abiyy"),
+        ("Abiy", "Abiyyi", "Abiyyin", "Abiyyiin"),
+    ),
+    (
+        ("ahima", "ahmad"),
+        ("Ahimad", "Ahmad"),
+    ),
+    (
+        ("doona", "donal"),
+        ("Doonaald", "Donald"),
+    ),
+    (
+        ("tiraa", "trump"),
+        ("Tiraamp", "Tiraampi", "Tiraampii", "Trump"),
+    ),
+)
+
+_MM_CONTEXT_HEADS = ("abiy", "abiyy")
+_MM_UNLOCKED_STEMS = frozenset({"minis", "muumm", "mumme"})
+
+
+def _has_contextual_mm_abbreviation(src_word_list: Sequence[str]) -> bool:
+    """Return True only when 'mm' appears immediately before a PM name cue (e.g. 'MM Abiy')."""
+    for idx in range(len(src_word_list) - 1):
+        if src_word_list[idx] == "mm" and any(src_word_list[idx + 1].startswith(h) for h in _MM_CONTEXT_HEADS):
+            return True
+    return False
+
+try:
+    from transformers import LogitsProcessor as _LogitsProcessorBase
+except ImportError:  # pragma: no cover - allows importing src.pipeline without transformers
+    class _LogitsProcessorBase:  # type: ignore[no-redef]
+        pass
+
+
+class _TrieNode:
+    __slots__ = ("children", "blocked_ids")
+
+    def __init__(self) -> None:
+        self.children: dict[int, _TrieNode] = {}
+        self.blocked_ids: list[int] = []
+
+
+def _insert_phrase_ids(root: _TrieNode, ids: Sequence[int]) -> None:
+    if not ids:
+        return
+    node = root
+    for tok_id in ids[:-1]:
+        child = node.children.get(tok_id)
+        if child is None:
+            child = _TrieNode()
+            node.children[tok_id] = child
+        node = child
+    last_id = int(ids[-1])
+    if last_id not in node.blocked_ids:
+        node.blocked_ids.append(last_id)
+
+
+def _is_whole_word_single_token(tokenizer, token_id: int, surface_form: str) -> bool:
+    """Only allow root-level blocking for a 1-token phrase when it decodes to the full word."""
+    if not hasattr(tokenizer, "decode"):
+        return True
+    decoded = normalize_qubee_asr(tokenizer.decode([token_id], skip_special_tokens=True))
+    target = normalize_qubee_asr(surface_form)
+    return bool(decoded) and decoded == target
+
+
+class SourceGatedEntityLogitsProcessor(_LogitsProcessorBase):
+    """Continuation-aware, phrase-level suppression of unsupported person/title priors.
+
+    For each source document in a batch, unsupported prior families are determined via
+    normalized 5-letter prefix matching (preserving Oromo morphological/spelling variants).
+    Surface forms are compiled into a per-sample token-ID trie so only the completing token
+    of an unsupported phrase is masked (``-inf``), never individual subword prefixes globally.
+    """
+
+    def __init__(
+        self,
+        sources: Sequence[str],
+        tokenizer,
+        num_beams: int = 1,
+        prior_families: Sequence[tuple[tuple[str, ...], tuple[str, ...]]] = PRIOR_PHRASE_FAMILIES,
+    ) -> None:
+        self.num_beams = max(1, int(num_beams))
+        self.prior_families = prior_families
+        self._tries: list[_TrieNode] = []
+        self._max_depths: list[int] = []
+
+        # Cache tokenized forms per surface string across the batch.
+        encoded_cache: dict[str, tuple[tuple[int, ...], ...]] = {}
+        for _, forms in prior_families:
+            for form in forms:
+                if form in encoded_cache:
+                    continue
+                seqs: list[tuple[int, ...]] = []
+                for variant in (form, f" {form}"):
+                    ids = tuple(int(t) for t in tokenizer.encode(variant, add_special_tokens=False))
+                    if not ids:
+                        continue
+                    if len(ids) == 1 and not _is_whole_word_single_token(tokenizer, ids[0], form):
+                        continue
+                    if ids not in seqs:
+                        seqs.append(ids)
+                encoded_cache[form] = tuple(seqs)
+
+        for src in sources:
+            src_word_list = normalize_qubee_asr(src).split()
+            src_tokens = set(src_word_list)
+            src_prefixes = {t[:PREFIX_LEN] for t in src_tokens if len(t) >= PREFIX_LEN}
+            mm_title_supported = _has_contextual_mm_abbreviation(src_word_list)
+            root = _TrieNode()
+            max_depth = 0
+            for stem_prefixes, forms in prior_families:
+                if any(_subtoken_in_source(p, src_tokens, src_prefixes) for p in stem_prefixes):
+                    continue
+                if mm_title_supported and any(p in _MM_UNLOCKED_STEMS for p in stem_prefixes):
+                    continue
+                for form in forms:
+                    for seq in encoded_cache[form]:
+                        _insert_phrase_ids(root, seq)
+                        if len(seq) > max_depth:
+                            max_depth = len(seq)
+            self._tries.append(root)
+            self._max_depths.append(max_depth)
+
+    def _blocked_for_row(self, src_idx: int, row_ids: Sequence[int]) -> list[int]:
+        root = self._tries[src_idx]
+        max_depth = self._max_depths[src_idx]
+        if max_depth == 0:
+            return []
+        blocked: list[int] = list(root.blocked_ids)
+        max_prefix = min(len(row_ids), max_depth - 1)
+        for length in range(1, max_prefix + 1):
+            node = root
+            matched = True
+            for tok_id in row_ids[-length:]:
+                node = node.children.get(int(tok_id))
+                if node is None:
+                    matched = False
+                    break
+            if matched and node.blocked_ids:
+                blocked.extend(node.blocked_ids)
+        return blocked
+
+    def __call__(self, input_ids: torch.LongTensor, scores: torch.FloatTensor) -> torch.FloatTensor:
+        if not self._tries:
+            return scores
+        n_rows = int(input_ids.shape[0])
+        n_src = len(self._tries)
+        beams_per_item = max(1, n_rows // n_src) if n_rows % n_src == 0 else self.num_beams
+        for row_idx in range(n_rows):
+            src_idx = min(n_src - 1, row_idx // beams_per_item)
+            if self._max_depths[src_idx] == 0:
+                continue
+            blocked = self._blocked_for_row(src_idx, input_ids[row_idx].tolist())
+            if blocked:
+                scores[row_idx, blocked] = float("-inf")
+        return scores
+
+
 def _resolve_diverse_generate_fn(model, allow_remote: bool = False):
     """Load the pinned ``group-beam-search`` custom generate callable when supported."""
     if not allow_remote or not hasattr(model, "load_custom_generate"):
@@ -297,6 +519,7 @@ def summarize_texts(
     task_prefix: str = "",
     faithfulness_rerank: bool = False,
     entity_guard: bool = False,
+    source_entity_suppression: bool = False,
     diverse_beams: bool = False,
     diversity_penalty: float = 0.5,
     trust_diverse_remote_code: bool = False,
@@ -343,7 +566,16 @@ def summarize_texts(
             padding=True,
             return_tensors="pt",
         ).to(device)
-        gen = _generate_with_diverse_fallback(model, enc, gen_kwargs, strict_diverse=strict_diverse)
+        batch_gen_kwargs = dict(gen_kwargs)
+        if source_entity_suppression:
+            proc = SourceGatedEntityLogitsProcessor(batch_src, tokenizer, num_beams=num_beams)
+            try:
+                from transformers import LogitsProcessorList
+
+                batch_gen_kwargs["logits_processor"] = LogitsProcessorList([proc])
+            except ImportError:  # pragma: no cover
+                batch_gen_kwargs["logits_processor"] = [proc]
+        gen = _generate_with_diverse_fallback(model, enc, batch_gen_kwargs, strict_diverse=strict_diverse)
         decoded = [normalize_qubee_text(s) for s in tokenizer.batch_decode(gen, skip_special_tokens=True)]
         if n_ret == 1:
             out.extend(decoded)
@@ -364,6 +596,7 @@ def summarize_bullets_batch(
     task_prefix: str = "",
     faithfulness_rerank: bool = False,
     entity_guard: bool = False,
+    source_entity_suppression: bool = False,
     diverse_beams: bool = False,
     diversity_penalty: float = 0.5,
     trust_diverse_remote_code: bool = False,
@@ -397,6 +630,7 @@ def summarize_bullets_batch(
         task_prefix=task_prefix,
         faithfulness_rerank=faithfulness_rerank,
         entity_guard=entity_guard,
+        source_entity_suppression=source_entity_suppression,
         diverse_beams=diverse_beams,
         diversity_penalty=diversity_penalty,
         trust_diverse_remote_code=trust_diverse_remote_code,
@@ -419,6 +653,7 @@ def summarize_bullets(
     task_prefix: str = "",
     faithfulness_rerank: bool = False,
     entity_guard: bool = False,
+    source_entity_suppression: bool = False,
     diverse_beams: bool = False,
     diversity_penalty: float = 0.5,
     trust_diverse_remote_code: bool = False,
@@ -435,6 +670,7 @@ def summarize_bullets(
         task_prefix=task_prefix,
         faithfulness_rerank=faithfulness_rerank,
         entity_guard=entity_guard,
+        source_entity_suppression=source_entity_suppression,
         diverse_beams=diverse_beams,
         diversity_penalty=diversity_penalty,
         trust_diverse_remote_code=trust_diverse_remote_code,
@@ -486,6 +722,7 @@ class OromoBroadcastPipeline:
         window_tokens: int = WINDOW_TOKENS,
         faithfulness_rerank: bool = False,
         entity_guard: bool = False,
+        source_entity_suppression: bool = False,
         diverse_beams: bool = False,
         diversity_penalty: float = 0.5,
     ) -> PipelineResult:
@@ -502,6 +739,7 @@ class OromoBroadcastPipeline:
             max_tokens=window_tokens,
             faithfulness_rerank=faithfulness_rerank,
             entity_guard=entity_guard,
+            source_entity_suppression=source_entity_suppression,
             diverse_beams=diverse_beams,
             diversity_penalty=diversity_penalty,
         )

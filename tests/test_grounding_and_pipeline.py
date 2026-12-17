@@ -12,6 +12,7 @@ import torch
 from src.pipeline import (
     WHISPER_GEN_KWARGS,
     OromoBroadcastPipeline,
+    SourceGatedEntityLogitsProcessor,
     select_faithful_candidate,
     split_into_windows,
     summarize_bullets,
@@ -393,6 +394,233 @@ class TestWindowingAndPipelineIntegration(unittest.TestCase):
         self.assertGreater(len(modified.windows), 1)
         self.assertEqual(modified.flagged_entities[0], [])
         self.assertIn("Tajaajilii odeeffannoo", modified.bullets[0])
+
+
+class _SubwordTokenizer(_DummyTokenizer):
+    """Deterministic subword tokenizer with shared prefixes for logits-processor tests."""
+
+    # Token IDs:
+    # 10="Mini", 11="stir", 12="ri", 13="ra", 14="steera"
+    # 20="Ab", 21="iy", 22="yi", 23="dallaa"
+    # 30="Pi", 31="rez", 32="idaant", 33="iin", 34="reez", 35="ii"
+    # 40="Muum", 41="mee"
+    # 50="Doo", 51="naald", 52="Don", 53="ald"
+    # 60="Ti", 61="raamp", 62="Tr", 63="ump", 64="ii"
+    _VOCAB = {
+        10: "Mini",
+        11: "stir",
+        12: "ri",
+        13: "ra",
+        14: "steera",
+        20: "Ab",
+        21: "iy",
+        22: "yi",
+        23: "dallaa",
+        30: "Pi",
+        31: "rez",
+        32: "idaant",
+        33: "iin",
+        34: "reez",
+        35: "ii",
+        40: "Muum",
+        41: "mee",
+        50: "Doo",
+        51: "naald",
+        52: "Don",
+        53: "ald",
+        60: "Ti",
+        61: "raamp",
+        62: "Tr",
+        63: "ump",
+        64: "ii",
+    }
+
+    def encode(self, text: str, add_special_tokens: bool = False) -> list[int]:
+        s = text.strip()
+        if s == "Ministirri":
+            return [10, 11, 12]
+        if s == "Ministira":
+            return [10, 11, 13]
+        if s == "Ministeera":
+            return [10, 14]
+        if s == "Abiy":
+            return [20, 21]
+        if s in ("Abiyyi", "Abiyyin", "Abiyyiin"):
+            return [20, 21, 22]
+        if s == "Abdallaa":
+            return [20, 23]
+        if s in ("Pirezidaantiin", "Pirezidantiin"):
+            return [30, 31, 32, 33]
+        if s in ("Pireezidaantiin", "Pireezidantiin"):
+            return [30, 34, 32, 33]
+        if s in ("Pirezidaantii", "Pirezidantii"):
+            return [30, 31, 32, 35]
+        if s in ("Muummee", "Muummeen"):
+            return [40, 41]
+        if s == "Doonaald":
+            return [50, 51]
+        if s == "Donald":
+            return [52, 53]
+        if s == "Tiraamp":
+            return [60, 61]
+        if s in ("Tiraampi", "Tiraampii"):
+            return [60, 61, 64]
+        if s == "Trump":
+            return [62, 63]
+        return [99]
+
+    def decode(self, token_ids, skip_special_tokens: bool = True) -> str:
+        return "".join(self._VOCAB.get(int(t), "") for t in token_ids)
+
+
+class SourceGatedEntitySuppressionTests(unittest.TestCase):
+    def test_unsupported_prior_phrase_suppressed_at_completion(self):
+        tok = _SubwordTokenizer()
+        proc = SourceGatedEntityLogitsProcessor(
+            ["Oduu haaraa Finfinnee irraa argame."],
+            tok,
+            num_beams=1,
+            prior_families=((("minis",), ("Ministirri",)), (("abiy",), ("Abiy",))),
+        )
+        # Before generating "Mini" + "stir", neither "Mini" (10) nor "ri" (12) is blocked globally
+        scores_root = torch.zeros((1, 50))
+        out_root = proc(torch.tensor([[1]]), scores_root.clone())
+        self.assertEqual(out_root[0, 10].item(), 0.0)
+        self.assertEqual(out_root[0, 12].item(), 0.0)
+        self.assertEqual(out_root[0, 20].item(), 0.0)
+
+        # After [10, 11] ("Mini", "stir"), completing token 12 ("ri") IS suppressed
+        scores_cont = torch.zeros((1, 50))
+        out_cont = proc(torch.tensor([[1, 10, 11]]), scores_cont.clone())
+        self.assertEqual(out_cont[0, 12].item(), float("-inf"))
+
+    def test_source_supported_entities_remain_generatable(self):
+        tok = _SubwordTokenizer()
+        proc = SourceGatedEntityLogitsProcessor(
+            ["Ministirri Fayyaa ibsa kenne."],
+            tok,
+            num_beams=1,
+            prior_families=((("minis",), ("Ministirri",)), (("abiy",), ("Abiy",))),
+        )
+        # "Ministirri" is in source -> [10, 11, 12] must NOT be blocked
+        out_minis = proc(torch.tensor([[1, 10, 11]]), torch.zeros((1, 50)))
+        self.assertEqual(out_minis[0, 12].item(), 0.0)
+        # "Abiy" is NOT in source -> after [20] ("Ab"), [21] ("iy") IS blocked
+        out_abiy = proc(torch.tensor([[1, 20]]), torch.zeros((1, 50)))
+        self.assertEqual(out_abiy[0, 21].item(), float("-inf"))
+
+    def test_shared_subword_tokens_not_globally_blocked(self):
+        tok = _SubwordTokenizer()
+        proc = SourceGatedEntityLogitsProcessor(
+            ["Obbo Abdallaa Ushee ibsa kennan."],
+            tok,
+            num_beams=1,
+            prior_families=((("abiy",), ("Abiy",)),),
+        )
+        # Shared prefix "Ab" (20) is allowed, and "Abdallaa" continuation (23) is allowed,
+        # while only "iy" (21) after "Ab" is suppressed.
+        out_root = proc(torch.tensor([[1]]), torch.zeros((1, 50)))
+        self.assertEqual(out_root[0, 20].item(), 0.0)
+        out_cont = proc(torch.tensor([[1, 20]]), torch.zeros((1, 50)))
+        self.assertEqual(out_cont[0, 21].item(), float("-inf"))
+        self.assertEqual(out_cont[0, 23].item(), 0.0)
+
+    def test_oromo_spelling_and_morphological_variants_preserved(self):
+        tok = _SubwordTokenizer()
+        # Source uses "Pireezidaantii" (double ee + -ii) and "Abiyyiin" (-yiin) and "MM"
+        proc = SourceGatedEntityLogitsProcessor(
+            ["Pireezidaantii biyyattii fi MM Abiyyiin waliin mari'atan."],
+            tok,
+            num_beams=1,
+        )
+        # Variant "Pirezidaantiin" (single e + -iin) should remain unblocked
+        out_pirez = proc(torch.tensor([[1, 30, 31, 32]]), torch.zeros((1, 50)))
+        self.assertEqual(out_pirez[0, 33].item(), 0.0)
+        # Variant "Abiy" should remain unblocked
+        out_abiy = proc(torch.tensor([[1, 20]]), torch.zeros((1, 50)))
+        self.assertEqual(out_abiy[0, 21].item(), 0.0)
+        # "MM" in source preserves "Ministirri Muummee" expansion
+        out_minis = proc(torch.tensor([[1, 10, 11]]), torch.zeros((1, 50)))
+        self.assertEqual(out_minis[0, 12].item(), 0.0)
+
+    def test_batched_inputs_and_beam_expansion(self):
+        tok = _SubwordTokenizer()
+        # Sample 0 supports "Abiy"; Sample 1 does NOT support "Abiy"
+        proc = SourceGatedEntityLogitsProcessor(
+            ["Obbo Abiy marii gaggeessan.", "Oduu naannoo Naqamtee irraa."],
+            tok,
+            num_beams=4,
+            prior_families=((("abiy",), ("Abiy",)),),
+        )
+        # 2 samples * 4 beams = 8 rows, all ending with prefix [20] ("Ab")
+        input_ids = torch.tensor([[1, 20]] * 8)
+        scores = torch.zeros((8, 50))
+        out = proc(input_ids, scores)
+        for row in range(4):
+            self.assertEqual(out[row, 21].item(), 0.0)
+        for row in range(4, 8):
+            self.assertEqual(out[row, 21].item(), float("-inf"))
+
+    def test_generic_mm_does_not_unlock_titles_while_contextual_mm_abiy_does(self):
+        tok = _SubwordTokenizer()
+        # "10 mm" measurement must NOT unlock Ministirri / Muummee
+        proc_generic = SourceGatedEntityLogitsProcessor(
+            ["Bishaan 10 mm roobeera."],
+            tok,
+            num_beams=1,
+        )
+        out_minis_gen = proc_generic(torch.tensor([[1, 10, 11]]), torch.zeros((1, 70)))
+        out_muum_gen = proc_generic(torch.tensor([[1, 40]]), torch.zeros((1, 70)))
+        self.assertEqual(out_minis_gen[0, 12].item(), float("-inf"))
+        self.assertEqual(out_muum_gen[0, 41].item(), float("-inf"))
+
+        # Contextual "MM Abiy" MUST unlock Ministirri / Muummee
+        proc_ctx = SourceGatedEntityLogitsProcessor(
+            ["MM Abiy ibsa kennan."],
+            tok,
+            num_beams=1,
+        )
+        out_minis_ctx = proc_ctx(torch.tensor([[1, 10, 11]]), torch.zeros((1, 70)))
+        out_muum_ctx = proc_ctx(torch.tensor([[1, 40]]), torch.zeros((1, 70)))
+        self.assertEqual(out_minis_ctx[0, 12].item(), 0.0)
+        self.assertEqual(out_muum_ctx[0, 41].item(), 0.0)
+
+    def test_donald_trump_spelling_variants_source_gated(self):
+        tok = _SubwordTokenizer()
+        # Unsupported -> both Doonaald/Donald and Tiraamp/Trump suppressed at completion
+        proc_unsup = SourceGatedEntityLogitsProcessor(
+            ["Oduu Finfinnee irraa."],
+            tok,
+            num_beams=1,
+        )
+        self.assertEqual(proc_unsup(torch.tensor([[1, 50]]), torch.zeros((1, 70)))[0, 51].item(), float("-inf"))
+        self.assertEqual(proc_unsup(torch.tensor([[1, 52]]), torch.zeros((1, 70)))[0, 53].item(), float("-inf"))
+        self.assertEqual(proc_unsup(torch.tensor([[1, 60]]), torch.zeros((1, 70)))[0, 61].item(), float("-inf"))
+        self.assertEqual(proc_unsup(torch.tensor([[1, 62]]), torch.zeros((1, 70)))[0, 63].item(), float("-inf"))
+
+        # Supported via English spelling "Donald Trump" -> Oromo "Doonaald Tiraamp" also allowed
+        proc_sup = SourceGatedEntityLogitsProcessor(
+            ["Pirezidaantiin Donald Trump dubbatan."],
+            tok,
+            num_beams=1,
+        )
+        self.assertEqual(proc_sup(torch.tensor([[1, 50]]), torch.zeros((1, 70)))[0, 51].item(), 0.0)
+        self.assertEqual(proc_sup(torch.tensor([[1, 60]]), torch.zeros((1, 70)))[0, 61].item(), 0.0)
+
+    def test_summarize_texts_passes_logits_processor_when_enabled(self):
+        tok = _SubwordTokenizer()
+        model = _DummySeq2SeqModel(["Oduu haaraa Naqamtee irraa."])
+        summarize_texts(
+            ["Oduu haaraa Naqamtee irraa."],
+            tok,
+            model,
+            faithfulness_rerank=True,
+            entity_guard=True,
+            source_entity_suppression=True,
+        )
+        self.assertIn("logits_processor", model.last_gen_kwargs)
+        procs = model.last_gen_kwargs["logits_processor"]
+        self.assertTrue(any(isinstance(p, SourceGatedEntityLogitsProcessor) for p in procs))
 
 
 if __name__ == "__main__":

@@ -28,13 +28,14 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src.pipeline import load_summarizer, summarize_bullets_batch
-from src.summary_metrics import entity_precision_source, person_title_hallucination_rate
+from src.summary_metrics import entity_precision_source, person_title_hallucination_rate, repeat_3gram_pct
 
 CONFIGS: dict[str, dict] = {
-    "baseline": {"faithfulness_rerank": False, "entity_guard": False, "diverse_beams": False},
-    "rerank_only": {"faithfulness_rerank": True, "entity_guard": False, "diverse_beams": False},
-    "rerank_entity_guard": {"faithfulness_rerank": True, "entity_guard": True, "diverse_beams": False},
-    "diverse_entity_guard": {"faithfulness_rerank": True, "entity_guard": True, "diverse_beams": True},
+    "baseline": {"faithfulness_rerank": False, "entity_guard": False, "source_entity_suppression": False, "diverse_beams": False},
+    "rerank_only": {"faithfulness_rerank": True, "entity_guard": False, "source_entity_suppression": False, "diverse_beams": False},
+    "rerank_entity_guard": {"faithfulness_rerank": True, "entity_guard": True, "source_entity_suppression": False, "diverse_beams": False},
+    "rerank_entity_guard_suppressed": {"faithfulness_rerank": True, "entity_guard": True, "source_entity_suppression": True, "diverse_beams": False},
+    "diverse_entity_guard": {"faithfulness_rerank": True, "entity_guard": True, "source_entity_suppression": False, "diverse_beams": True},
 }
 
 
@@ -136,6 +137,7 @@ def evaluate_matrix(
                     "config": cfg_name,
                     "n_docs": len(sources),
                     "s_per_doc": round(elapsed / max(1, len(sources)), 3),
+                    "repeat_3gram_pct": repeat_3gram_pct(preds),
                     **ent,
                     **priors,
                     **rouge,
