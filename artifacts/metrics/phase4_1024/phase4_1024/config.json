@@ -1,0 +1,29 @@
+{
+  "adapter_dir": "artifacts/models/afriteva_title_free_om",
+  "data_path": "artifacts/data/phase1_diverse/xlsum_oromo_validation.jsonl",
+  "n_docs": 200,
+  "batch_size": 8,
+  "tokenizer_model_max_length": 512,
+  "docs_over_512_tokens": 132,
+  "docs_over_1024_tokens": 39,
+  "mbart_gen_kwargs": {
+    "num_beams": 4,
+    "no_repeat_ngram_size": 3,
+    "repetition_penalty": 1.2,
+    "max_new_tokens": 96
+  },
+  "fixed_decoding_kwargs": {
+    "faithfulness_rerank": true,
+    "entity_guard": true,
+    "source_entity_suppression": false,
+    "diverse_beams": false
+  },
+  "configs": {
+    "A_single_pass_512": {
+      "max_input_tokens": 512
+    },
+    "B_single_pass_1024": {
+      "max_input_tokens": 1024
+    }
+  }
+}

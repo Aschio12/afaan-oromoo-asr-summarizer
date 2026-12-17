@@ -1,4 +1,4 @@
-# Research Findings Summary (Phases 1–3): Afaan Oromoo Summarization Hallucinations
+# Research Findings Summary (Phases 1–4): Afaan Oromoo Summarization Hallucinations
 
 **Scope:** Controlled experiments on `artifacts/models/afriteva_title_free_om` (`castorini/afriteva_v2_base` + LoRA) evaluated on 200 title-free `XL-Sum` (`oromo:validation`) articles in `research/phase1-diverse-decoding`.
 
@@ -35,3 +35,13 @@
   - `A → D` improved ROUGE-1 (`12.97 → 15.94`, `+2.97`), cut doc-level 3-gram repetition (`88.5% → 0.0%`), cut corrected unsupported entities (`112 → 28`), and ran `3.9×` faster (`1.280 → 0.328 s/doc`).
   - `B` vs. `C` confirmed `_lead_anchor` added `+15.0 pp` cross-bullet repetition (`39.0%` vs. `24.0%`).
   - **Crucial finding:** Even with zero chunking (`D_single_pass_512`), **`64.5%` of documents (`212` corrected hits)** still hallucinate person/title priors — proving that the `[Title] [Entity]` bias is learned in the model weights, not caused solely by `180`-token chunking.
+
+---
+
+## 5. Phase 4 — Single-Pass 512 vs. 1024-Token Context
+- **Experiment (`artifacts/metrics/phase4_1024`):** Compared `A_single_pass_512` vs. `B_single_pass_1024` on the same 200 validation articles (`132` >512 tokens, `39` >1024 tokens; `122/132` over-512 outputs changed) with identical decoding, entity guard, and post-processing.
+- **Key results:**
+  - **ROUGE:** Slightly lower at `1024` (`15.94 / 5.24 / 13.74` → `15.77 / 5.16 / 13.59`).
+  - **Faithfulness:** Corrected entity precision nudged up (`92.37% → 93.66%`, unsupported `28 → 23`), **but** corrected person/title priors stayed virtually unchanged (`212` / `64.5%` docs → `209` / `66.5%` docs) and paired improvements vs. regressions were nearly balanced (`21` vs. `19`). Paired inspection showed `1024` swapping one fabricated leader for another (Docs 98, 181) or introducing `Abiy Ahimad` where `512` did not (Docs 106, 137, 163).
+  - **Cost:** `+51.5%` latency (`0.379 → 0.574 s/doc`) and `+40.4%` peak GPU memory (`3086.6 → 4335.1 MB`).
+- **Conclusion:** Because `afriteva_title_free_om` was fine-tuned with `MAX_INPUT_TOKENS = 512` on ungrounded `XL-Sum` targets, extending inference context to `1024` tokens does not fix the learned `[Title] [Entity]` prior bias.
