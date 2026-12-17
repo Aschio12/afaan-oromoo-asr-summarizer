@@ -190,6 +190,42 @@ class TestEntityGrounding(unittest.TestCase):
         self.assertEqual(diag["person_title_prior_hits"], 4)
         self.assertEqual(diag["pct_summaries_with_person_title_prior"], 50.0)
 
+    def test_metric_canonical_mana_and_spelling_variants(self):
+        # Default canonical_equiv=False leaves reranking behavior unchanged;
+        # canonical_equiv=True corrects evaluation-only false positives.
+        self.assertEqual(
+            ungrounded_capitalized_tokens(
+                "dhimmicha mana murtii olaanaatti geessan",
+                "Manni Murtii Olaanaa Ameerikaa murtee kenne.",
+                canonical_equiv=False,
+            ),
+            ["Manni", "Ameerikaa"],
+        )
+        self.assertEqual(
+            ungrounded_capitalized_tokens(
+                "dhimmicha mana murtii olaanaatti geessan",
+                "Manni Murtii Olaanaa Ameerikaa murtee kenne.",
+                canonical_equiv=True,
+            ),
+            ["Ameerikaa"],
+        )
+        self.assertEqual(
+            ungrounded_capitalized_tokens(
+                "preezidaantiin naannoo itiyoophiyaa ibsa kennan",
+                "Pirezidaantiin Naannoo Itoophiyaa ibsa kennan.",
+                canonical_equiv=True,
+            ),
+            [],
+        )
+        self.assertEqual(
+            ungrounded_person_title_priors(
+                "preezidaantiin naannoo somaalee ibsa kennan",
+                "Pirezidaantiin Naannoo Somaalee ibsa kennan.",
+                canonical_equiv=True,
+            ),
+            [],
+        )
+
 
 class TestBeamReranking(unittest.TestCase):
     def test_rerank_disabled_by_default(self):

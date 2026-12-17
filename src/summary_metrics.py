@@ -68,29 +68,80 @@ def extract_entities(summary: str) -> list[str]:
     return entities
 
 
-def _subtoken_in_source(subtok: str, src_tokens: set[str], src_prefixes: set[str]) -> bool:
+# Canonical short-stem / Qubee spelling-variant equivalences for grounding metrics.
+# Ensures e.g. 4-char "mana" matches nominative "manni", and "Itiyoophiyaa" matches "Itoophiyaa".
+_CANONICAL_EQUIV_GROUPS: tuple[tuple[str, ...], ...] = (
+    ("mana", "manni", "manne"),
+    ("itoop", "itiyo"),
+    ("pirez", "piree", "preez"),
+    ("muumm", "mumme"),
+    ("hogga", "hoogg"),
+    ("abiy", "abiyy"),
+    ("ahima", "ahmad", "ahmed"),
+    ("doona", "donal"),
+    ("tiraa", "trump"),
+)
+_EQUIV_LOOKUP: dict[str, tuple[str, ...]] = {
+    stem: group for group in _CANONICAL_EQUIV_GROUPS for stem in group
+}
+
+
+def _subtoken_in_source(
+    subtok: str,
+    src_tokens: set[str],
+    src_prefixes: set[str],
+    canonical_equiv: bool = False,
+) -> bool:
     if len(subtok) < PREFIX_LEN:
-        return subtok in src_tokens
-    return subtok[:PREFIX_LEN] in src_prefixes
+        if subtok in src_tokens:
+            return True
+        key = subtok
+    else:
+        key = subtok[:PREFIX_LEN]
+        if key in src_prefixes:
+            return True
+    if not canonical_equiv:
+        return False
+    group = _EQUIV_LOOKUP.get(key)
+    if not group:
+        return False
+    return any((alt in src_tokens) if len(alt) < PREFIX_LEN else (alt in src_prefixes) for alt in group)
 
 
-def _token_in_source(tok: str, src_tokens: set[str], src_prefixes: set[str]) -> bool:
+def _token_in_source(
+    tok: str,
+    src_tokens: set[str],
+    src_prefixes: set[str],
+    canonical_equiv: bool = False,
+) -> bool:
     parts = normalize_qubee_asr(tok).split()
     if not parts:
         return True
-    return all(_subtoken_in_source(p, src_tokens, src_prefixes) for p in parts)
+    return all(_subtoken_in_source(p, src_tokens, src_prefixes, canonical_equiv=canonical_equiv) for p in parts)
 
 
-def unsupported_entities(source: str, summary: str) -> tuple[list[str], list[str]]:
+def unsupported_entities(
+    source: str,
+    summary: str,
+    canonical_equiv: bool = False,
+) -> tuple[list[str], list[str]]:
     """Return ``(all_entities, unsupported)``. An entity is supported if any of its tokens matches the source."""
     src_tokens = set(normalize_qubee_asr(source).split())
     src_prefixes = {t[:PREFIX_LEN] for t in src_tokens if len(t) >= PREFIX_LEN}
     ents = extract_entities(summary)
-    bad = [e for e in ents if not any(_token_in_source(t, src_tokens, src_prefixes) for t in e.split())]
+    bad = [
+        e
+        for e in ents
+        if not any(_token_in_source(t, src_tokens, src_prefixes, canonical_equiv=canonical_equiv) for t in e.split())
+    ]
     return ents, bad
 
 
-def ungrounded_capitalized_tokens(source: str, summary: str) -> list[str]:
+def ungrounded_capitalized_tokens(
+    source: str,
+    summary: str,
+    canonical_equiv: bool = False,
+) -> list[str]:
     """Return individual capitalised tokens in ``summary`` that have no 5-letter prefix match
     in the lowercased ``source``.
 
@@ -108,7 +159,7 @@ def ungrounded_capitalized_tokens(source: str, summary: str) -> list[str]:
 
     for ent in extract_entities(summary):
         for tok in ent.split():
-            if tok not in seen and not _token_in_source(tok, src_tokens, src_prefixes):
+            if tok not in seen and not _token_in_source(tok, src_tokens, src_prefixes, canonical_equiv=canonical_equiv):
                 seen.add(tok)
                 bad.append(tok)
 
@@ -121,14 +172,18 @@ def ungrounded_capitalized_tokens(source: str, summary: str) -> list[str]:
             continue
         norm0 = normalize_qubee_asr(tok0)
         if any(norm0.startswith(p) for p in _INSTITUTIONAL_TITLE_PREFIXES):
-            if tok0 not in seen and not _token_in_source(tok0, src_tokens, src_prefixes):
+            if tok0 not in seen and not _token_in_source(tok0, src_tokens, src_prefixes, canonical_equiv=canonical_equiv):
                 seen.add(tok0)
                 bad.append(tok0)
 
     return bad
 
 
-def ungrounded_person_title_priors(source: str, summary: str) -> list[str]:
+def ungrounded_person_title_priors(
+    source: str,
+    summary: str,
+    canonical_equiv: bool = False,
+) -> list[str]:
     """Return ungrounded person-name or institutional-title prior tokens in ``summary``.
 
     Targets recurring XL-Sum person/title hallucinations (e.g. ``Abiy``, ``Ahimad``,
@@ -146,18 +201,26 @@ def ungrounded_person_title_priors(source: str, summary: str) -> list[str]:
         norm = normalize_qubee_asr(tok)
         is_title = any(norm.startswith(p) for p in _INSTITUTIONAL_TITLE_PREFIXES)
         is_person = any(norm.startswith(p) for p in _PERSON_PRIOR_STEMS)
-        if (is_title or is_person) and tok not in seen and not _token_in_source(tok, src_tokens, src_prefixes):
+        if (
+            (is_title or is_person)
+            and tok not in seen
+            and not _token_in_source(tok, src_tokens, src_prefixes, canonical_equiv=canonical_equiv)
+        ):
             seen.add(tok)
             hits.append(tok)
     return hits
 
 
-def person_title_hallucination_rate(sources: Sequence[str], summaries: Sequence[str]) -> dict:
+def person_title_hallucination_rate(
+    sources: Sequence[str],
+    summaries: Sequence[str],
+    canonical_equiv: bool = False,
+) -> dict:
     """Corpus-level diagnostics for ungrounded person/title priors and ungrounded capitalised tokens."""
     prior_hits = prior_docs = cap_hits = cap_docs = 0
     for src, summ in zip(sources, summaries):
-        p = ungrounded_person_title_priors(src, summ)
-        c = ungrounded_capitalized_tokens(src, summ)
+        p = ungrounded_person_title_priors(src, summ, canonical_equiv=canonical_equiv)
+        c = ungrounded_capitalized_tokens(src, summ, canonical_equiv=canonical_equiv)
         prior_hits += len(p)
         prior_docs += bool(p)
         cap_hits += len(c)
@@ -171,11 +234,15 @@ def person_title_hallucination_rate(sources: Sequence[str], summaries: Sequence[
     }
 
 
-def entity_precision_source(sources: Sequence[str], summaries: Sequence[str]) -> dict:
+def entity_precision_source(
+    sources: Sequence[str],
+    summaries: Sequence[str],
+    canonical_equiv: bool = False,
+) -> dict:
     """Corpus-level precision-source plus the share of summaries with >=1 unsupported entity."""
     total = unsupported = with_bad = with_any = 0
     for src, summ in zip(sources, summaries):
-        ents, bad = unsupported_entities(src, summ)
+        ents, bad = unsupported_entities(src, summ, canonical_equiv=canonical_equiv)
         total += len(ents)
         unsupported += len(bad)
         with_any += bool(ents)
