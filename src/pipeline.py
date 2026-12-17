@@ -317,8 +317,8 @@ PRIOR_PHRASE_FAMILIES: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
         ("Abiy", "Abiyyi", "Abiyyin", "Abiyyiin"),
     ),
     (
-        ("ahima", "ahmad"),
-        ("Ahimad", "Ahmad"),
+        ("ahima", "ahmad", "ahmed"),
+        ("Ahimad", "Ahmad", "Ahmed"),
     ),
     (
         ("doona", "donal"),

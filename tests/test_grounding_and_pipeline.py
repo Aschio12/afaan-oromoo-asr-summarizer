@@ -401,7 +401,7 @@ class _SubwordTokenizer(_DummyTokenizer):
 
     # Token IDs:
     # 10="Mini", 11="stir", 12="ri", 13="ra", 14="steera"
-    # 20="Ab", 21="iy", 22="yi", 23="dallaa"
+    # 20="Ab", 21="iy", 22="yi", 23="dallaa", 24="Ahm", 25="ed"
     # 30="Pi", 31="rez", 32="idaant", 33="iin", 34="reez", 35="ii"
     # 40="Muum", 41="mee"
     # 50="Doo", 51="naald", 52="Don", 53="ald"
@@ -416,6 +416,8 @@ class _SubwordTokenizer(_DummyTokenizer):
         21: "iy",
         22: "yi",
         23: "dallaa",
+        24: "Ahm",
+        25: "ed",
         30: "Pi",
         31: "rez",
         32: "idaant",
@@ -447,6 +449,8 @@ class _SubwordTokenizer(_DummyTokenizer):
             return [20, 21]
         if s in ("Abiyyi", "Abiyyin", "Abiyyiin"):
             return [20, 21, 22]
+        if s == "Ahmed":
+            return [24, 25]
         if s == "Abdallaa":
             return [20, 23]
         if s in ("Pirezidaantiin", "Pirezidantiin"):
@@ -606,6 +610,13 @@ class SourceGatedEntitySuppressionTests(unittest.TestCase):
         )
         self.assertEqual(proc_sup(torch.tensor([[1, 50]]), torch.zeros((1, 70)))[0, 51].item(), 0.0)
         self.assertEqual(proc_sup(torch.tensor([[1, 60]]), torch.zeros((1, 70)))[0, 61].item(), 0.0)
+
+    def test_ahmed_spelling_variant_source_gated(self):
+        tok = _SubwordTokenizer()
+        proc_unsup = SourceGatedEntityLogitsProcessor(["Oduu Finfinnee irraa."], tok, num_beams=1)
+        self.assertEqual(proc_unsup(torch.tensor([[1, 24]]), torch.zeros((1, 70)))[0, 25].item(), float("-inf"))
+        proc_sup = SourceGatedEntityLogitsProcessor(["Obbo Ahmed ibsa kennan."], tok, num_beams=1)
+        self.assertEqual(proc_sup(torch.tensor([[1, 24]]), torch.zeros((1, 70)))[0, 25].item(), 0.0)
 
     def test_summarize_texts_passes_logits_processor_when_enabled(self):
         tok = _SubwordTokenizer()
