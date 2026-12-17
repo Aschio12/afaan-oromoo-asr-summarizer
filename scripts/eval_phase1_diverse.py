@@ -81,21 +81,34 @@ def compute_rouge(refs: list[str], preds: list[str]) -> dict[str, float]:
     return {k: round(v / n, 2) for k, v in totals.items()}
 
 
-def load_xlsum_validation(max_samples: int | None = None) -> tuple[list[str], list[str], list[str]]:
-    from datasets import load_dataset
+DEFAULT_VAL_DATA = Path("artifacts/data/phase1_diverse/xlsum_oromo_validation.jsonl")
 
-    ds = load_dataset("csebuetnlp/xlsum", "oromo", split="validation")
-    if max_samples:
-        ds = ds.select(range(min(max_samples, len(ds))))
-    ids = [str(row.get("id", idx)) for idx, row in enumerate(ds)]
-    sources = [row["text"].strip() for row in ds]
-    refs = [row["summary"].strip() for row in ds]
+
+def load_xlsum_validation(
+    data_path: Path = DEFAULT_VAL_DATA,
+    max_samples: int | None = None,
+) -> tuple[list[str], list[str], list[str]]:
+    """Load static exported XL-Sum Oromo validation split (preserving order & raw text)."""
+    ids: list[str] = []
+    sources: list[str] = []
+    refs: list[str] = []
+    with data_path.open(encoding="utf-8") as f:
+        for idx, line in enumerate(f):
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            ids.append(str(row.get("id", idx)))
+            sources.append(row["text"].strip())
+            refs.append(row["summary"].strip())
+            if max_samples and len(sources) >= max_samples:
+                break
     return ids, sources, refs
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Phase 1 2x2 diverse decoding evaluation on XL-Sum validation.")
     parser.add_argument("--adapter-dir", type=Path, default=Path("artifacts/models/afriteva_title_free_om"))
+    parser.add_argument("--data", type=Path, default=DEFAULT_VAL_DATA, help="Static XL-Sum validation JSONL.")
     parser.add_argument("--window-tokens", type=int, default=180)
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--diversity-penalty", type=float, default=0.5)
@@ -105,11 +118,12 @@ def main() -> None:
     args = parser.parse_args()
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
-    ids, sources, refs = load_xlsum_validation(max_samples=args.max_samples or None)
+    ids, sources, refs = load_xlsum_validation(data_path=args.data, max_samples=args.max_samples or None)
 
     config_snapshot = {
         "adapter_dir": str(args.adapter_dir),
-        "split": "csebuetnlp/xlsum[oromo]:validation",
+        "data_path": str(args.data),
+        "split": "csebuetnlp/xlsum[oromo]:validation (static JSONL)",
         "n_docs": len(sources),
         "window_tokens": args.window_tokens,
         "batch_size": args.batch_size,

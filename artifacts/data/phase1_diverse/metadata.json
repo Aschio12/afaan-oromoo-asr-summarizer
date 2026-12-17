@@ -1,0 +1,37 @@
+{
+  "source": "csebuetnlp/xlsum (oromo)",
+  "split": "validation",
+  "version": "2.0.0",
+  "cache_hash": "518ab0af76048660bcc2240ca6e8692a977c80e384ffb18fdddebaca6daebdce",
+  "schema": [
+    "id",
+    "url",
+    "title",
+    "summary",
+    "text"
+  ],
+  "row_count": 757,
+  "unique_ids": 757,
+  "arrow_sha256": "2a311f6118da7377dde5fecb791ad29f26b4349a7d57d09c05c8a976ecda8e0f",
+  "jsonl_sha256": "2e232c20757f66cec4418f56e67fff786ff04a75880766540d58e76ee4792bb8",
+  "dataset_info_splits": {
+    "train": {
+      "name": "train",
+      "num_bytes": 22044048,
+      "num_examples": 6063,
+      "dataset_name": "xlsum"
+    },
+    "test": {
+      "name": "test",
+      "num_bytes": 2464043,
+      "num_examples": 757,
+      "dataset_name": "xlsum"
+    },
+    "validation": {
+      "name": "validation",
+      "num_bytes": 2468171,
+      "num_examples": 757,
+      "dataset_name": "xlsum"
+    }
+  }
+}
