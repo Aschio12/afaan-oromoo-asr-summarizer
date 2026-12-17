@@ -37,6 +37,14 @@ _INSTITUTIONAL_TITLE_PREFIXES = (
     "daare",  # Daarektarri / Daarektara
 )
 
+# High-frequency XL-Sum person-name priors observed in hallucinated prefixes.
+# Country/city names (e.g. Itoophiyaa, Finfinnee) are intentionally excluded.
+_PERSON_PRIOR_STEMS = (
+    "abiy",
+    "ahimad",
+    "ahmad",
+)
+
 
 def extract_entities(summary: str) -> list[str]:
     """Runs of capitalised tokens; a sentence-initial token counts only when the next token is capitalised."""
@@ -118,6 +126,49 @@ def ungrounded_capitalized_tokens(source: str, summary: str) -> list[str]:
                 bad.append(tok0)
 
     return bad
+
+
+def ungrounded_person_title_priors(source: str, summary: str) -> list[str]:
+    """Return ungrounded person-name or institutional-title prior tokens in ``summary``.
+
+    Targets recurring XL-Sum person/title hallucinations (e.g. ``Abiy``, ``Ahimad``,
+    ``Ministirri``, ``Pirezidaantiin``) while intentionally excluding geographic names
+    such as ``Itoophiyaa`` or ``Finfinnee``.
+    """
+    src_tokens = set(normalize_qubee_asr(source).split())
+    src_prefixes = {t[:PREFIX_LEN] for t in src_tokens if len(t) >= PREFIX_LEN}
+    hits: list[str] = []
+    seen: set[str] = set()
+    for raw in (summary or "").split():
+        tok = raw.strip(_STRIP)
+        if not tok or not tok[0].isupper() or len(tok) <= 2:
+            continue
+        norm = normalize_qubee_asr(tok)
+        is_title = any(norm.startswith(p) for p in _INSTITUTIONAL_TITLE_PREFIXES)
+        is_person = any(norm.startswith(p) for p in _PERSON_PRIOR_STEMS)
+        if (is_title or is_person) and tok not in seen and not _token_in_source(tok, src_tokens, src_prefixes):
+            seen.add(tok)
+            hits.append(tok)
+    return hits
+
+
+def person_title_hallucination_rate(sources: Sequence[str], summaries: Sequence[str]) -> dict:
+    """Corpus-level diagnostics for ungrounded person/title priors and ungrounded capitalised tokens."""
+    prior_hits = prior_docs = cap_hits = cap_docs = 0
+    for src, summ in zip(sources, summaries):
+        p = ungrounded_person_title_priors(src, summ)
+        c = ungrounded_capitalized_tokens(src, summ)
+        prior_hits += len(p)
+        prior_docs += bool(p)
+        cap_hits += len(c)
+        cap_docs += bool(c)
+    n = max(1, len(summaries))
+    return {
+        "person_title_prior_hits": prior_hits,
+        "pct_summaries_with_person_title_prior": round(100 * prior_docs / n, 2),
+        "ungrounded_cap_tokens_total": cap_hits,
+        "pct_summaries_with_ungrounded_cap_token": round(100 * cap_docs / n, 2),
+    }
 
 
 def entity_precision_source(sources: Sequence[str], summaries: Sequence[str]) -> dict:

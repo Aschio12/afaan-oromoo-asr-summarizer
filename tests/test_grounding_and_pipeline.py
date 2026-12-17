@@ -17,7 +17,12 @@ from src.pipeline import (
     summarize_bullets,
     summarize_texts,
 )
-from src.summary_metrics import ungrounded_capitalized_tokens, unsupported_entities
+from src.summary_metrics import (
+    person_title_hallucination_rate,
+    ungrounded_capitalized_tokens,
+    ungrounded_person_title_priors,
+    unsupported_entities,
+)
 
 LIVE_TRANSCRIPT = (
     "finfinnee keessatti duroonii qabaattee ammaa folkeewaa dhuqqa jelfama haara baay'ee "
@@ -155,6 +160,35 @@ class TestEntityGrounding(unittest.TestCase):
         self.assertEqual(ungrounded_capitalized_tokens(source, "Ibsi BBC Oromoo bahe."), [])
         self.assertEqual(ungrounded_capitalized_tokens(source, "Ibsi BBC-Itoophiyaa bahe."), ["BBC-Itoophiyaa"])
 
+    def test_person_title_priors_exclude_geographic_names_and_grounded_mentions(self):
+        # Itoophiyaa / Finfinnee are never flagged as person/title priors, even if absent from source
+        self.assertEqual(
+            ungrounded_person_title_priors("ibsi kalee bahe", "Itoophiyaa fi Finfinnee keessatti ibsi bahe."),
+            [],
+        )
+        # Abiy Ahimad / Ministirri Muummee are flagged when absent from source
+        self.assertEqual(
+            ungrounded_person_title_priors(
+                LIVE_TRANSCRIPT,
+                "Ministirri Muummee Abiy Ahimad to'annoon seeraa ibsi.",
+            ),
+            ["Ministirri", "Muummee", "Abiy", "Ahimad"],
+        )
+        # Grounded mentions in source are NOT flagged
+        self.assertEqual(
+            ungrounded_person_title_priors(
+                "ministirri muummee abiy ahimad finfinnee keessatti dubbatan",
+                "Ministirri Muummee Abiy Ahimad Finfinnee keessatti dubbatan.",
+            ),
+            [],
+        )
+        diag = person_title_hallucination_rate(
+            [LIVE_TRANSCRIPT, LIVE_TRANSCRIPT],
+            ["Ministirri Muummee Abiy Ahimad ibsi.", "Tajaajilii odeeffannoo ibsi."],
+        )
+        self.assertEqual(diag["person_title_prior_hits"], 4)
+        self.assertEqual(diag["pct_summaries_with_person_title_prior"], 50.0)
+
 
 class TestBeamReranking(unittest.TestCase):
     def test_rerank_disabled_by_default(self):
@@ -207,6 +241,45 @@ class TestBeamReranking(unittest.TestCase):
         abstractive = "Tajaajilii odeeffannoo nageen biyyaalessaa ibsa baaseen duroonii dhorkamuu beeksise."
         chosen = select_faithful_candidate(LIVE_TRANSCRIPT, [verbatim_copy, abstractive])
         self.assertEqual(chosen, abstractive)
+
+    def test_entity_guard_and_diverse_beams_opt_in_and_fallback(self):
+        tok = _DummyTokenizer()
+        cands = [
+            "Ministirri Muummee Abiy Ahimad ibsa baase.",
+            "Tajaajilii odeeffannoo nageen biyyaalessaa ibsa baase.",
+        ]
+        model = _DummySeq2SeqModel(cands)
+        # Defaults: all experimental flags off
+        out_default = summarize_texts([LIVE_TRANSCRIPT], tok, model)
+        self.assertNotIn("num_beam_groups", model.last_gen_kwargs)
+        self.assertNotIn("num_return_sequences", model.last_gen_kwargs)
+        self.assertEqual(out_default[0], cands[0])
+
+        # Diverse beams + entity_guard enabled
+        out_guarded = summarize_texts(
+            [LIVE_TRANSCRIPT],
+            tok,
+            model,
+            entity_guard=True,
+            diverse_beams=True,
+            diversity_penalty=0.5,
+        )
+        self.assertEqual(model.last_gen_kwargs.get("num_beam_groups"), 4)
+        self.assertEqual(model.last_gen_kwargs.get("diversity_penalty"), 0.5)
+        self.assertEqual(out_guarded[0], cands[1])
+
+        # Fallback when installed transformers/model rejects num_beam_groups
+        class _StrictGenerateModel(_DummySeq2SeqModel):
+            def generate(self, **kwargs):
+                if "num_beam_groups" in kwargs:
+                    raise ValueError("num_beam_groups unsupported")
+                return super().generate(**kwargs)
+
+        strict_model = _StrictGenerateModel(cands)
+        with self.assertWarns(RuntimeWarning):
+            out_fb = summarize_texts([LIVE_TRANSCRIPT], tok, strict_model, entity_guard=True, diverse_beams=True)
+        self.assertNotIn("num_beam_groups", strict_model.last_gen_kwargs)
+        self.assertEqual(out_fb[0], cands[1])
 
 
 class TestWindowingAndPipelineIntegration(unittest.TestCase):

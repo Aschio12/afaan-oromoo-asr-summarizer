@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import time
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Sequence
@@ -23,7 +24,12 @@ import torch
 
 from .audio import TARGET_SAMPLE_RATE, chunk_waveform, load_and_resample
 from .normalize import normalize_qubee_asr, normalize_qubee_text, script_profile
-from .summary_metrics import entity_precision_source, ungrounded_capitalized_tokens, unsupported_entities
+from .summary_metrics import (
+    entity_precision_source,
+    ungrounded_capitalized_tokens,
+    ungrounded_person_title_priors,
+    unsupported_entities,
+)
 
 WHISPER_BASE = "openai/whisper-small"
 WHISPER_LANGUAGE = "so"
@@ -200,6 +206,7 @@ def select_faithful_candidate(
     min_words: int = 4,
     min_length_ratio: float = 0.5,
     max_source_copy_ratio: float = 0.85,
+    entity_guard: bool = False,
 ) -> str:
     """Pick the most grounded beam candidate without rewarding omissions or heavy copying.
 
@@ -207,8 +214,9 @@ def select_faithful_candidate(
     count), not ``source`` length, so valid short summaries are never rejected simply
     because the source transcript is long. Candidates that copy >``max_source_copy_ratio``
     of their unique words verbatim from ``source`` are ranked behind abstractive grounded
-    candidates. Among remaining candidates, minimizes ungrounded capitalised tokens,
-    then avoids heavy copying, then maximizes grounded source overlap and beam rank.
+    candidates. When ``entity_guard`` is True, candidates with ungrounded person-name or
+    institutional-title priors (e.g. ``Abiy``, ``Ahimad``, ``Ministirri``) are penalized
+    before general ungrounded capitalised tokens.
     """
     if not candidates:
         return ""
@@ -219,7 +227,7 @@ def select_faithful_candidate(
     min_required = min(top_words, min_words) if top_words < min_words else max(min_words, int(top_words * min_length_ratio))
     src_tokens = set(normalize_qubee_asr(source).split())
 
-    scored: list[tuple[int, bool, int, int, str]] = []
+    scored: list[tuple[int, int, bool, int, int, str]] = []
     for rank, cand in enumerate(candidates):
         cand_norm_words = normalize_qubee_asr(cand).split()
         if len(cand_norm_words) < min_required:
@@ -227,14 +235,32 @@ def select_faithful_candidate(
         unique_cand = set(cand_norm_words)
         copy_ratio = len(unique_cand & src_tokens) / max(1, len(unique_cand))
         is_heavy_copy = copy_ratio > max_source_copy_ratio
+        prior_cnt = len(ungrounded_person_title_priors(source, cand)) if entity_guard else 0
         ungrounded_cnt = len(ungrounded_capitalized_tokens(source, cand))
         grounded_overlap = len({w for w in unique_cand if len(w) >= 3} & src_tokens)
-        scored.append((ungrounded_cnt, is_heavy_copy, -grounded_overlap, rank, cand))
+        scored.append((prior_cnt, ungrounded_cnt, is_heavy_copy, -grounded_overlap, rank, cand))
 
     if not scored:
         return candidates[0]
-    scored.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
-    return scored[0][4]
+    scored.sort(key=lambda item: (item[0], item[1], item[2], item[3], item[4]))
+    return scored[0][5]
+
+
+def _generate_with_diverse_fallback(model, enc, gen_kwargs: dict):
+    """Run ``model.generate`` with safe fallback if diverse beam kwargs are unsupported."""
+    try:
+        return model.generate(**enc, **gen_kwargs)
+    except (TypeError, ValueError) as exc:
+        if "num_beam_groups" not in gen_kwargs:
+            raise
+        warnings.warn(
+            f"Diverse beam search unsupported by installed transformers/model ({exc}); "
+            "falling back to standard beam search.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+        fallback_kwargs = {k: v for k, v in gen_kwargs.items() if k not in ("num_beam_groups", "diversity_penalty")}
+        return model.generate(**enc, **fallback_kwargs)
 
 
 @torch.no_grad()
@@ -246,12 +272,17 @@ def summarize_texts(
     max_input_tokens: int = MBART_MAX_INPUT_TOKENS,
     task_prefix: str = "",
     faithfulness_rerank: bool = False,
+    entity_guard: bool = False,
+    diverse_beams: bool = False,
+    diversity_penalty: float = 0.5,
 ) -> list[str]:
     """One guarded-decoding summary per input text (supports mBART-50 and AfriTeVa V2).
 
-    When ``faithfulness_rerank`` is True and ``num_beams > 1``, returns all beam
-    candidates and selects the highest-scoring beam via ``select_faithful_candidate``.
-    Disabled by default until validated on held-out evaluation sets.
+    When ``faithfulness_rerank`` or ``entity_guard`` is True and ``num_beams > 1``,
+    returns all beam candidates and selects the highest-scoring beam via
+    ``select_faithful_candidate``. When ``diverse_beams`` is True, enables group beam
+    search (``num_beam_groups=num_beams``, ``diversity_penalty``) with automatic fallback.
+    All experimental flags default to False.
     """
     device = next(model.parameters()).device
     gen_kwargs = dict(MBART_GEN_KWARGS)
@@ -259,7 +290,11 @@ def summarize_texts(
         gen_kwargs["forced_bos_token_id"] = tokenizer.lang_code_to_id[MBART_LANGUAGE]
 
     num_beams = int(gen_kwargs.get("num_beams", 1))
-    n_ret = num_beams if (faithfulness_rerank and num_beams > 1) else 1
+    if diverse_beams and num_beams > 1:
+        gen_kwargs["num_beam_groups"] = num_beams
+        gen_kwargs["diversity_penalty"] = diversity_penalty
+
+    n_ret = num_beams if ((faithfulness_rerank or entity_guard) and num_beams > 1) else 1
     if n_ret > 1:
         gen_kwargs["num_return_sequences"] = n_ret
 
@@ -275,14 +310,14 @@ def summarize_texts(
             padding=True,
             return_tensors="pt",
         ).to(device)
-        gen = model.generate(**enc, **gen_kwargs)
+        gen = _generate_with_diverse_fallback(model, enc, gen_kwargs)
         decoded = [normalize_qubee_text(s) for s in tokenizer.batch_decode(gen, skip_special_tokens=True)]
         if n_ret == 1:
             out.extend(decoded)
         else:
             for idx, src_text in enumerate(batch_src):
                 cands = decoded[idx * n_ret : (idx + 1) * n_ret]
-                out.append(select_faithful_candidate(src_text, cands))
+                out.append(select_faithful_candidate(src_text, cands, entity_guard=entity_guard))
     return out
 
 
@@ -295,6 +330,9 @@ def summarize_bullets_batch(
     anchor_lead_context: bool = True,
     task_prefix: str = "",
     faithfulness_rerank: bool = False,
+    entity_guard: bool = False,
+    diverse_beams: bool = False,
+    diversity_penalty: float = 0.5,
 ) -> list[tuple[list[str], list[str]]]:
     """Chunk-then-summarize many documents, batching windows across documents.
 
@@ -323,6 +361,9 @@ def summarize_bullets_batch(
         batch_size=batch_size,
         task_prefix=task_prefix,
         faithfulness_rerank=faithfulness_rerank,
+        entity_guard=entity_guard,
+        diverse_beams=diverse_beams,
+        diversity_penalty=diversity_penalty,
     )
     out, i = [], 0
     for ws in per_doc:
@@ -340,6 +381,9 @@ def summarize_bullets(
     anchor_lead_context: bool = True,
     task_prefix: str = "",
     faithfulness_rerank: bool = False,
+    entity_guard: bool = False,
+    diverse_beams: bool = False,
+    diversity_penalty: float = 0.5,
 ) -> tuple[list[str], list[str]]:
     """Chunk-then-summarize one document. Returns ``(bullets, windows)``; one bullet per window after de-duplication."""
     return summarize_bullets_batch(
@@ -351,6 +395,9 @@ def summarize_bullets(
         anchor_lead_context=anchor_lead_context,
         task_prefix=task_prefix,
         faithfulness_rerank=faithfulness_rerank,
+        entity_guard=entity_guard,
+        diverse_beams=diverse_beams,
+        diversity_penalty=diversity_penalty,
     )[0]
 
 
@@ -397,6 +444,9 @@ class OromoBroadcastPipeline:
         audio_path: str | Path,
         window_tokens: int = WINDOW_TOKENS,
         faithfulness_rerank: bool = False,
+        entity_guard: bool = False,
+        diverse_beams: bool = False,
+        diversity_penalty: float = 0.5,
     ) -> PipelineResult:
         t0 = time.time()
         waveform, sr = load_and_resample(audio_path)
@@ -410,6 +460,9 @@ class OromoBroadcastPipeline:
             self.m_model,
             max_tokens=window_tokens,
             faithfulness_rerank=faithfulness_rerank,
+            entity_guard=entity_guard,
+            diverse_beams=diverse_beams,
+            diversity_penalty=diversity_penalty,
         )
         t3 = time.time()
         transcript = " ".join(t for t in texts if t)
