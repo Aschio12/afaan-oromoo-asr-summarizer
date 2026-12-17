@@ -1,0 +1,39 @@
+{
+  "adapter_dir": "artifacts/models/afriteva_title_free_om",
+  "data_path": "artifacts/data/phase1_diverse/xlsum_oromo_validation.jsonl",
+  "n_docs": 200,
+  "batch_size": 8,
+  "mbart_gen_kwargs": {
+    "num_beams": 4,
+    "no_repeat_ngram_size": 3,
+    "repetition_penalty": 1.2,
+    "max_new_tokens": 96
+  },
+  "fixed_decoding_kwargs": {
+    "faithfulness_rerank": true,
+    "entity_guard": true,
+    "source_entity_suppression": false,
+    "diverse_beams": false
+  },
+  "configs": {
+    "A_win180_anchor_on": {
+      "mode": "chunked",
+      "window_tokens": 180,
+      "anchor_lead_context": true
+    },
+    "B_win400_anchor_on": {
+      "mode": "chunked",
+      "window_tokens": 400,
+      "anchor_lead_context": true
+    },
+    "C_win400_anchor_off": {
+      "mode": "chunked",
+      "window_tokens": 400,
+      "anchor_lead_context": false
+    },
+    "D_single_pass_512": {
+      "mode": "single_pass",
+      "max_input_tokens": 512
+    }
+  }
+}
