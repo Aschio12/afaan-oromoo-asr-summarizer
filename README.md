@@ -109,6 +109,7 @@ afaan-oromoo-asr-summarizer/
 │   ├── normalize.py                    # Qubee normalizer (text & ASR modes, code-switching)
 │   ├── pipeline.py                     # Audio → Whisper → normalize → bulleted mBART summary
 │   └── summary_metrics.py              # Entity faithfulness metric & manual-audit sheet
+├── app.py                              # Streamlit dashboard
 ├── LICENSE
 ├── README.md
 └── requirements.txt
